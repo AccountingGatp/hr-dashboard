@@ -1,0 +1,31 @@
+{
+  "name": "hubstaff-efficiency-mailer",
+  "version": "1.1.0",
+  "private": true,
+  "description": "Hubstaff daily efficiency dashboard + HR reminder mailer (Express + MongoDB Atlas + Nodemailer + React)",
+  "main": "server.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node server.js",
+    "build:ui": "node client/build.js",
+    "build": "node client/build.js",
+    "test": "node test-exclusions.js && node --test tests/*.test.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "dotenv": "^17.2.3",
+    "express": "^5.2.0",
+    "mongoose": "9.13.6",
+    "multer": "^2.0.2",
+    "nodemailer": "10.6.7",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "engines": {
+    "node": "24.x"
+  }
+}
