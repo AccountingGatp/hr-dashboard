@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const stub=(rel,value)=>{ const id=require.resolve(rel);require.cache[id]={id,filename:id,loaded:true,exports:value}; };
 
 test('HTTP smoke test: app assets, protected routes, login, isolated upload and logout', async () => {
-  Object.assign(process.env,{ADMIN_USER:'test-hr',ADMIN_PASS:'test-password-for-offline-only',SESSION_SECRET:'test-secret-offline-12345678901234567890123456',SMTP_USER:'private@example.com',SMTP_HOST:'smtp.example.com',SMTP_PASS:'test-only'});
+  Object.assign(process.env,{ADMIN_USER:'test-hr',ADMIN_PASS:'TestPass9',SESSION_SECRET:'test-secret-offline-12345678901234567890123456',SMTP_USER:'private@example.com',SMTP_HOST:'smtp.example.com',SMTP_PASS:'test-only'});
   const {hashPassword}=require('../src/lib/auth');
   const admins = require('../src/models/Admin');
   const admin = {username: 'test-hr',...hashPassword(process.env.ADMIN_PASS),_id:'admin-id',save:async()=>{}};
@@ -40,6 +40,10 @@ test('HTTP smoke test: app assets, protected routes, login, isolated upload and 
     assert.equal((await login('wrong')).status,401);
     res=await login(process.env.ADMIN_PASS);assert.equal(res.status,200);const cookie=res.headers.get('set-cookie').split(';')[0];assert.match(cookie,/defr_session=/);
     const headers={Cookie:cookie};
+    assert.equal((await fetch(base+'/api/auth/password',{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify({currentPassword:process.env.ADMIN_PASS,newPassword:''})})).status,400);
+    assert.equal((await fetch(base+'/api/auth/password',{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify({currentPassword:process.env.ADMIN_PASS,newPassword:'NewPass8'})})).status,200);
+    assert.equal((await login(process.env.ADMIN_PASS)).status,401);
+    assert.equal((await login('NewPass8')).status,200);
     assert.equal((await fetch(base+'/api/dashboard',{headers})).status,200);
     const invalid=new FormData();invalid.append('file',new Blob(['bad contents']),'bad.txt');
     assert.equal((await fetch(base+'/api/upload',{method:'POST',headers,body:invalid})).status,400);

@@ -28,7 +28,11 @@ async function api(url, options = {}) {
     if (onSessionLost && !url.includes('/api/auth/login')) onSessionLost();
     throw err;
   }
-  if (!res.ok) throw new Error((data && data.error) || (res.status === 413 ? 'File exceeds the 4 MiB upload limit. Split the report by date.' : `Request failed (${res.status})`));
+  if (!res.ok) {
+    const err = new Error((data && data.error) || (res.status === 413 ? 'File exceeds the 4 MiB upload limit. Split the report by date.' : `Request failed (${res.status})`));
+    err.status = res.status;
+    throw err;
+  }
   return data;
 }
 
@@ -74,6 +78,7 @@ export default function App() {
         setEmployees(e.employees);
       }
     } catch (err) {
+      setStatus((previous) => previous || { user: null, db: { connected: false } });
       say(err.message, 'bad');
     }
   }, [say]);
@@ -258,7 +263,6 @@ export default function App() {
   if (!status.user) {
     return (
       <LoginScreen
-        status={status}
         expired={expired}
         onSignedIn={async () => {
           setExpired(false);
@@ -372,92 +376,82 @@ export default function App() {
 /* ------------------------------------------------------------------ */
 /* login                                                               */
 /* ------------------------------------------------------------------ */
-function LoginScreen({ status, expired, onSignedIn }) {
+function LoginScreen({ expired, onSignedIn }) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const [feedback, setFeedback] = useState('');
+  const submitting = useRef(false);
 
-  async function submit() {
-    if (!username.trim() || !password) {
-      setError('Enter your username and password.');
-      return;
-    }
+  async function submit(event) {
+    event.preventDefault();
+    if (submitting.current || !username.trim() || !password) return;
+    submitting.current = true;
     setBusy(true);
-    setError('');
+    setFeedback('');
     try {
       await api('/api/auth/login', { method: 'POST', body: { username, password } });
       await onSignedIn();
     } catch (err) {
-      setError(err.message);
-      setPassword('');
+      // Never display database details, environment variables or server errors on sign-in.
+      if (err.unauthorized) {
+        setFeedback('Incorrect username or password. Please try again.');
+        setPassword('');
+      } else if (err.status === 429) {
+        setFeedback('Too many attempts. Please try again in a few minutes.');
+      } else {
+        setFeedback('Unable to sign in right now. Please try again shortly.');
+      }
     } finally {
+      submitting.current = false;
       setBusy(false);
     }
   }
 
   return (
-    <div className="login-wrap">
-      <div className="login-card">
-        <p className="eyebrow">Aetius · HR</p>
-        <h1>Daily efficiency review</h1>
-        <p className="hint" style={{ marginTop: 6 }}>Sign in to load reports and send reminders.</p>
-
-        {expired && (
-          <div className="banner warn" style={{ marginTop: 14 }}>
-            Your session expired. Sign in again to carry on — nothing was lost.
+    <main className="login-wrap">
+      <div className="login-layout">
+        <section className="login-brand" aria-labelledby="brand-title">
+          <div className="login-brand-name"><span className="login-mark" aria-hidden="true">A</span><span>Aetius <span className="login-brand-divider">/</span> HR</span></div>
+          <div className="login-brand-content">
+            <h1 id="brand-title">Daily efficiency<br className="login-desktop-break" /> review</h1>
+            <p>Review Hubstaff activity, working hours and employee follow-ups in one place.</p>
           </div>
-        )}
+        </section>
 
-        {!status.db.connected && (
-          <div className="banner bad" style={{ marginTop: 14 }}>
-            The application is not ready for sign-in. Please check with IT.
-            {status.db.error ? ` It says: ${status.db.error}` : ''}
+        <section className="login-card" aria-labelledby="login-title">
+          <div className="login-heading">
+            <h2 id="login-title">Welcome back</h2>
+            <p>{expired ? 'Sign in again to continue.' : 'Sign in to your HR dashboard.'}</p>
           </div>
-        )}
-
-        <div className="field-block" style={{ marginTop: 18 }}>
-          <label className="field" htmlFor="u">
-            Username
-          </label>
-          <input
-            id="u"
-            type="text"
-            autoFocus
-            autoComplete="username"
-            value={username}
-            onChange={(e) => setUsername(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && submit()}
-          />
-        </div>
-        <div className="field-block">
-          <label className="field" htmlFor="p">
-            Password
-          </label>
-          <input
-            id="p"
-            type="password"
-            autoComplete="current-password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && submit()}
-          />
-        </div>
-
-        {error && <div className="banner bad" style={{ marginBottom: 14 }}>{error}</div>}
-
-        <button className="btn primary big" style={{ width: '100%' }} onClick={submit} disabled={busy}>
-          {busy ? (
-            <>
-              <span className="spinner" />
-              Signing in…
-            </>
-          ) : (
-            'Sign in'
-          )}
-        </button>
+          <form className="login-form" onSubmit={submit}>
+            <div className="login-field">
+              <label htmlFor="u">Username</label>
+              <div className="login-input-wrap">
+                <input id="u" name="username" type="text" autoComplete="username" autoCapitalize="none" spellCheck={false} required
+                  autoFocus placeholder="Enter username" value={username}
+                  onChange={(e) => { setUsername(e.target.value); setFeedback(''); }} />
+              </div>
+            </div>
+            <div className="login-field">
+              <label htmlFor="p">Password</label>
+              <div className="login-input-wrap">
+                <input id="p" name="password" type={showPassword ? 'text' : 'password'} autoComplete="current-password"
+                  required placeholder="Enter password" value={password}
+                  onChange={(e) => { setPassword(e.target.value); setFeedback(''); }} />
+                <button className="login-password-toggle" type="button" aria-label={showPassword ? 'Hide password' : 'Show password'} aria-pressed={showPassword}
+                  onClick={() => setShowPassword((visible) => !visible)}>{showPassword ? 'Hide' : 'Show'}</button>
+              </div>
+            </div>
+            <button className="login-submit" type="submit" disabled={busy}>
+              {busy ? <><span className="spinner" aria-hidden="true" />Signing in…</> : 'Sign in'}
+            </button>
+            {feedback && <p className="login-feedback" role="alert">{feedback}</p>}
+          </form>
+        </section>
       </div>
-    </div>
+    </main>
   );
 }
 

@@ -22,11 +22,19 @@ test('CSV, XLSX, XLS buffers parse correctly without writing files', () => {
 
 test('Vercel session survives module reload and rejects malformed/tampered cookies', () => {
   process.env.ADMIN_USER='test-hr';
-  process.env.ADMIN_PASS='mock-password-with-16-characters';
+  process.env.ADMIN_PASS='TestPass9';
   process.env.SESSION_SECRET='mock-session-secret-only-for-offline-tests-12345678';
   process.env.VERCEL='1';
   const mod = require.resolve('../src/lib/auth');
   const first = require(mod);
+  assert.equal(first.authConfigError(), null);
+  assert.equal(first.validPassword('abc'), true);
+  assert.equal(first.validPassword(''), false);
+  assert.equal(first.validPassword('   '), false);
+  assert.equal(first.validPassword('a'.repeat(1025)), false);
+  process.env.ADMIN_PASS='';
+  assert.ok(first.authConfigError());
+  process.env.ADMIN_PASS='TestPass9';
   let cookie;
   first.setSession({setHeader(k,v){cookie=v;}},'test-hr');
   assert.match(cookie,/HttpOnly/);

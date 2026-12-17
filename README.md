@@ -26,7 +26,7 @@ Copy actual secret values privately from your original .env (or from newly rotat
 | MAIL_FROM | Existing MAIL_FROM (or the same email as SMTP_USER) | Optional |
 | MAIL_CC | Existing CC setting, or omit if not required | Optional |
 | ADMIN_USER | hr-admin (recommended new username) | Yes |
-| ADMIN_PASS | Create a unique strong password, minimum 12 characters (20+ recommended) | Yes |
+| ADMIN_PASS | Choose your HR sign-in password (non-empty; a unique strong password is recommended) | Yes |
 | SESSION_SECRET | Generate 32 random bytes encoded as 64 hex characters; keep this constant across deployments | Yes |
 | SESSION_HOURS | 12 | Optional |
 | ACTIVITY_THRESHOLD | 40 | Optional, initial DB setting |

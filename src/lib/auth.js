@@ -4,8 +4,11 @@ const Admin = require('../models/Admin');
 const COOKIE = 'defr_session';
 const HOURS = Math.min(24, Math.max(1, Number(process.env.SESSION_HOURS) || 12));
 const configuredUser = () => String(process.env.ADMIN_USER || '').trim().toLowerCase();
+function validPassword(value) {
+  return typeof value === 'string' && Boolean(value.trim()) && value.length <= 1024;
+}
 function authConfigError() {
-  if (!configuredUser() || (String(process.env.ADMIN_PASS || '').length < 12 || String(process.env.ADMIN_PASS || '').length > 1024) || String(process.env.SESSION_SECRET || '').length < 32) return 'IT must configure ADMIN_USER, a strong ADMIN_PASS (12+ characters) and SESSION_SECRET (32+ characters).';
+  if (!configuredUser() || !validPassword(process.env.ADMIN_PASS) || String(process.env.SESSION_SECRET || '').length < 32) return 'IT must configure ADMIN_USER, ADMIN_PASS and SESSION_SECRET (32+ characters).';
   return null;
 }
 const secureCookie = () => process.env.VERCEL || process.env.NODE_ENV === 'production' ? '; Secure' : '';
@@ -116,4 +119,5 @@ module.exports = {
   ensureAdmin,
   authConfigError,
   configuredUser,
+  validPassword,
 };

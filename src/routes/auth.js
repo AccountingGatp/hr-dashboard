@@ -2,7 +2,7 @@ const express = require('express');
 const Admin = require('../models/Admin');
 const LoginAttempt = require('../models/LoginAttempt');
 const crypto = require('crypto');
-const { hashPassword, passwordMatches, setSession, clearSession, currentUser, configuredUser } = require('../lib/auth');
+const { hashPassword, passwordMatches, setSession, clearSession, currentUser, configuredUser, validPassword } = require('../lib/auth');
 
 const router = express.Router();
 
@@ -55,7 +55,7 @@ router.post('/password', async (req, res, next) => {
     if (!user) return res.status(401).json({ error: 'Please sign in again.' });
 
     const { currentPassword = '', newPassword = '' } = req.body || {};
-    if (String(newPassword).length < 12 || String(newPassword).length > 1024) return res.status(400).json({ error: 'Choose a password of 12–1024 characters.' });
+    if (!validPassword(newPassword)) return res.status(400).json({ error: 'Enter a non-empty password (up to 1024 characters).' });
 
     const admin = await Admin.findOne({ username: user });
     if (!admin || String(currentPassword).length > 1024 || !passwordMatches(currentPassword, admin.salt, admin.hash)) {
