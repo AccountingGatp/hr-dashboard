@@ -443,3 +443,32 @@ textarea {
 @media(max-width:1080px){.hr-app{grid-template-columns:200px minmax(0,1fr)}.hr-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.hr-fields.four,.hr-fields.three{grid-template-columns:repeat(2,minmax(0,1fr))}.hr-main{padding:22px 19px 50px}}
 @media(max-width:760px){.hr-app{display:block}.hr-sidebar{position:static;height:auto;padding:14px;gap:12px;overflow:visible}.hr-sidebar nav{flex-direction:row;overflow-x:auto;gap:5px}.hr-sidebar nav button{flex:none;padding:8px 10px;font-size:12px}.hr-sidebar nav button .hr-nav-icon{display:none}.hr-brand{padding:0 0 8px;font-size:16px}.hr-brand small{font-size:10px}.hr-logo{width:33px;height:33px;font-size:17px}.hr-sidebar-foot{flex-direction:row;gap:12px;align-items:center;padding:6px 0 0;flex-wrap:wrap}.hr-sidebar-foot button{margin-left:auto}.hr-main{padding:18px 12px 45px}.hr-topbar h1{font-size:24px}.hr-two{grid-template-columns:1fr;gap:0}.hr-metrics,.hr-metrics.three,.hr-metrics.four{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}.hr-metric{padding:13px}.hr-metric strong{font-size:25px}.hr-panel{padding:14px}.hr-import-summary{grid-template-columns:repeat(2,minmax(0,1fr))}.hr-fields.two,.hr-fields.three,.hr-fields.four{grid-template-columns:repeat(2,minmax(0,1fr))}.hr-dialog-body{padding:14px}.hr-dialog header,.hr-dialog footer{padding:13px 14px}.hr-top-actions{gap:6px}.hr-table{min-width:660px}}
 @media(max-width:390px){.hr-fields.two,.hr-fields.three,.hr-fields.four{grid-template-columns:1fr}.hr-metric strong{font-size:23px}.hr-date-control select{width:100%}.hr-filters .hr-field{max-width:100%}.hr-manual{font-size:11px}}
+
+/* Upload member review and concise, human-readable audit history. */
+.hr-new-employee-heading{display:flex;align-items:center;gap:13px;margin-bottom:17px;min-width:0}
+.hr-new-employee-icon{display:grid;place-items:center;flex:none;width:44px;height:44px;border-radius:12px;background:#eaf1ff;color:#335db8;font-size:27px;font-weight:700}
+.hr-new-employee-heading small{font-size:11px;color:#65758b;font-weight:600}
+.hr-new-employee-heading h3{font-size:20px;line-height:1.3;margin:4px 0 0;overflow-wrap:anywhere}
+.hr-employee-choice-note{padding:15px 16px;border:1px solid #e3e8f0;background:#f7f9fc;border-radius:10px;font-size:13px;line-height:1.55}
+.hr-employee-choice-note p{color:#52637a;margin:4px 0 14px}
+.hr-employee-choice-note p:last-child{margin-bottom:0}
+.hr-new-employee-actions{display:flex;flex-direction:column;align-items:center;gap:9px;width:100%}
+.hr-new-employee-actions .hr-button{width:100%;max-width:360px;font-size:14px;min-height:42px}
+.hr-quiet-action{border:none;background:transparent;font:inherit;font-size:12px;color:#64748b;padding:7px 14px;cursor:pointer}
+.hr-quiet-action:hover{text-decoration:underline;color:#253755}
+.hr-audit-panel .hr-field{margin-bottom:14px}
+.hr-audit-panel .hr-table td{vertical-align:top}
+.hr-audit-time{white-space:nowrap}
+.hr-audit-summary,.hr-audit-preview{display:-webkit-box!important;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;max-width:560px}
+.hr-audit-detail-header h3{margin:0 0 6px;font-size:17px}
+.hr-audit-detail-header p{margin:5px 0 14px;color:#64748b;font-size:12px}
+.hr-audit-people{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 18px;list-style:none;padding:0;margin:8px 0 16px;max-height:260px;overflow:auto}
+.hr-audit-people li{padding:8px 10px;background:#f4f6fa;border:1px solid #e8ecf3;border-radius:6px;font-size:12px;overflow-wrap:anywhere}
+.hr-audit-changes{margin:8px 0 16px;border:1px solid #e3e8f0;border-radius:8px;overflow:hidden}
+.hr-audit-changes div{display:grid;grid-template-columns:minmax(105px,1fr) minmax(0,2fr);gap:10px;border-bottom:1px solid #e7ebf2;padding:10px;font-size:12px}
+.hr-audit-changes div:last-child{border-bottom:0}
+.hr-audit-changes dt{font-weight:650}.hr-audit-changes dd{margin:0;overflow-wrap:anywhere}
+.hr-audit-technical{margin-top:16px;border-top:1px solid #e3e8f0;padding-top:12px;color:#64748b;font-size:12px}
+.hr-audit-technical summary{cursor:pointer}
+.hr-audit-technical pre{max-height:320px;overflow:auto;background:#f5f7fb;border-radius:8px;padding:12px}
+@media(max-width:430px){.hr-audit-people{grid-template-columns:1fr}.hr-audit-changes div{grid-template-columns:1fr}}

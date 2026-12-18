@@ -49,7 +49,7 @@ If you connect to the same existing Atlas database, no migration is needed: the 
 For a new database or if the original roster was not previously loaded:
 - Locally, extract the original RAR and copy its `seed/initial-members.csv` into the new project's `seed/` folder; never commit it.
 - Create a local private .env based on .env.example (gitignored) targeting the intended database; run `npm ci`, then `node seed-now.js`. The script adds missing people and fills blank email addresses. Add `--flags` only if you want to overwrite existing exclusion settings using the CSV. This is a one-time admin operation; do not run it on the serverless runtime.
-- HR can add or update employees in Employees. Unmatched import names become pending verification, with no email permissions until HR verifies and activates them.
+- HR can add or update employees in Employees. For each unmatched import name, HR must choose **Add employee** (creates a pending verification record on save) or **Don’t add** (keeps the tracking row unmatched without creating an employee). Unmatched or pending employees cannot receive reminders.
 - Historical imports now use the same reviewed Import reports flow as daily files. The former direct CLI overwrite has been disabled to prevent unreviewed replacements.
 
 ## Uploads and sending

@@ -56,8 +56,10 @@ router.patch('/bulk',async(req,res)=>{
   if(!Array.isArray(ids)||!ids.length||ids.length>250||!ids.every(id=>typeof id==='string'&&/^[a-f0-9]{24}$/i.test(id)))throw fail('Select 1–250 employees.');
   const patch=cleanPatch(req.body.patch||{});
   if(!Object.keys(patch).length||Object.keys(patch).some(k=>!flags.includes(k)&&!['status','department','manager','teamLead','pauseUntil'].includes(k)))throw fail('Choose valid bulk changes.');
-  const result=await Employee.updateMany({_id:{$in:ids}},{$set:patch},{runValidators:true});
-  await audit(req.user,'employee.bulk',ids.join(','),{patch,count:result.modifiedCount});
+  const selectedIds=[...new Set(ids)];
+  const members=await Employee.find({_id:{$in:selectedIds}}).select('_id name').lean();
+  const result=await Employee.updateMany({_id:{$in:selectedIds}},{$set:patch},{runValidators:true});
+  await audit(req.user,'employee.bulk',selectedIds.length+' employees',{employeeIds:selectedIds,employees:members.map(e=>({id:String(e._id),name:e.name})),patch,count:result.modifiedCount});
   res.json({updated:result.modifiedCount});
 });
 router.patch('/:id',async(req,res)=>{
@@ -69,7 +71,7 @@ router.patch('/:id',async(req,res)=>{
   for(const k of Object.keys(patch))before[k]=emp[k];
   if(patch.name&&key(emp.name)!==key(patch.name))patch.aliases=[...new Set([...(emp.aliases||[]),key(emp.name)])];
   Object.assign(emp,patch);await emp.save();
-  await audit(req.user,'employee.update',emp._id,{before,after:patch});
+  await audit(req.user,'employee.update',emp._id,{name:emp.name,before,after:patch});
   res.json({employee:emp});
 });
 router.delete('/:id',async(req,res)=>{
@@ -85,12 +87,12 @@ router.put('/:id/leave',async(req,res)=>{
   const emp=await Employee.findById(req.params.id);
   if(!emp)throw fail('Employee not found.',404);
   emp.leaves=[...(emp.leaves||[]).filter(l=>l.date!==date),{date,fraction,note:note.trim()}];
-  await emp.save();await audit(req.user,'leave.save',emp._id,{date,fraction,note});res.json({employee:emp});
+  await emp.save();await audit(req.user,'leave.save',emp._id,{name:emp.name,date,fraction,note});res.json({employee:emp});
 });
 router.delete('/:id/leave/:date',async(req,res)=>{
   if(!validDate(req.params.date))throw fail('Invalid date.');
   const emp=await Employee.findById(req.params.id);if(!emp)throw fail('Employee not found.',404);
   emp.leaves=(emp.leaves||[]).filter(l=>l.date!==req.params.date);await emp.save();
-  await audit(req.user,'leave.remove',emp._id,{date:req.params.date});res.json({employee:emp});
+  await audit(req.user,'leave.remove',emp._id,{name:emp.name,date:req.params.date});res.json({employee:emp});
 });
 module.exports=router;

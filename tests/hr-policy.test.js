@@ -3,7 +3,7 @@ const assert=require('node:assert/strict');
 const XLSX=require('xlsx');
 const {parseDays,toHours,toPercent,toDateKey}=require('../src/lib/parse');
 const {evaluateRow,dayPolicy,employeeLookup,validDate}=require('../src/lib/policy');
-const {normalizeDays,parseInput,options}=require('../src/lib/ingest');
+const {normalizeDays,parseInput,options,reviewDecisions}=require('../src/lib/ingest');
 const {issue,read,digest}=require('../src/lib/approval');
 const date='2026-12-15',today='2026-12-18',settings={hoursThreshold:8.5,activityThreshold:40};
 const base={_id:'e1',name:'Test Employee',lookupName:'test employee',email:'test@example.com',status:'active'};
@@ -92,4 +92,26 @@ test('Approval tokens bind exact scope and data, expire and reject tampering',()
   const payload={actor:'hr',fingerprint:digest({date,rows:[raw]})},token=issue('import',payload);
   assert.deepEqual(read('import',token),payload);assert.equal(read('mail',token),null);assert.equal(read('import',token+'x'),null);assert.equal(read('import',issue('import',payload,-10)),null);
   assert.notEqual(digest({date,rows:[raw]}),digest({date,rows:[{...raw,hours:7}]}));
+});
+
+test('Employee review requires one explicit choice per unique unmatched name',()=>{
+  const unknown=['A','B'];
+  for(const invalid of [undefined,'[]','not-json','["add"]','["add","skip","skip"]','["add","unknown"]','{"0":"add","1":"skip"}'])assert.throws(()=>reviewDecisions(invalid,unknown),/employee decisions|Choose Add employee/);
+  assert.deepEqual(reviewDecisions('["add","skip"]',unknown),['add','skip']);
+  assert.deepEqual(reviewDecisions(undefined,[]),[]);
+  const r=evaluateRow({name:'Skipped person',hours:1,activity:10},null,settings,date,{},today);
+  assert.equal(r.employeeStatus,'unmatched');assert.equal(r.sendable,false);assert.equal(r.exception,'Unmatched employee');
+});
+test('Legacy bulk audit IDs are summarized and newer names are preserved, without rewriting records',()=>{
+  const {describeAudit}=require('../src/lib/auditDisplay');
+  const a='a'.repeat(24),b='b'.repeat(24),c='c'.repeat(24);
+  const old={action:'employee.bulk',subject:[a,b,c].join(','),details:{count:2,patch:{exclude:true,status:'inactive'}}};
+  const map=new Map([[a,'Example One'],[b,'Example Two']]);
+  const display=describeAudit(old,map);
+  assert.equal(display.subject,'3 employees');assert.deepEqual(display.people,['Example One','Example Two']);assert.equal(display.unresolved,1);assert.match(display.summary,/2 updated.*Employee emails: Off.*Employment status: Inactive/);
+  assert.equal(old.subject,[a,b,c].join(','));
+  const recent=describeAudit({action:'employee.bulk',subject:'1 employees',details:{employeeIds:[a],employees:[{id:a,name:'Original Name'}],count:1,patch:{exclude:false}}},map);
+  assert.equal(recent.subject,'1 employee');assert.deepEqual(recent.people,['Original Name']);assert.match(recent.summary,/Employee emails: On/);
+  assert.equal(describeAudit({action:'employee.update',subject:a,details:{after:{manager:'Manager A'}}},map).subject,'Example One');
+  assert.equal(describeAudit({action:'employee.import',subject:'Upload employee review',details:{added:['A'],ignored:['B']}}).summary,'1 added for verification · 1 not added');
 });

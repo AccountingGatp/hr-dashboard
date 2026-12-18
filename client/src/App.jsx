@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState, useId } from 'react';
+import { describeAudit } from '../../src/lib/auditDisplay';
 
 /* ------------------------------------------------------------------ */
 /* tiny api helper                                                     */
@@ -335,7 +336,7 @@ export default function App(){
       {page==='reports'&&<Reports employees={employees} say={say} go={go} refresh={refresh} date={date}/>}
       {page==='followups'&&<Followups say={say} date={date||today()} refresh={refresh}/>}
       {page==='settings'&&<Settings status={status} say={say} refresh={refresh}/>}
-      {page==='audit'&&<Audit say={say}/>}
+      {page==='audit'&&<Audit say={say} employees={employees}/>}
     </main>
     {toast&&<div className={'hr-toast '+toast.kind} role="status"><span>{toast.message}</span><button onClick={()=>setToast(null)} aria-label="Dismiss">×</button></div>}
   </div>
@@ -363,8 +364,17 @@ function ImportReports({say,onSaved,go}){
   const [file,setFile]=useState(null),[reportDate,setReportDate]=useState(shift(today(),-1)),[dateOrder,setDateOrder]=useState('DMY'),[hourUnit,setHourUnit]=useState('hours'),[activityUnit,setActivityUnit]=useState('percent'),[finalized,setFinalized]=useState(true),[preview,setPreview]=useState(null),[results,setResults]=useState(null),[confirmed,setConfirmed]=useState(false),[idx,setIdx]=useState(0);
   const [busy,run]=useTask(say);
   const [sheet,setSheet]=useState(''),[sheets,setSheets]=useState([]);
-  function form(token){const f=new FormData();f.append('file',file);for(const [k,v] of Object.entries({reportDate,dateOrder,hourUnit,activityUnit,finalized:String(finalized),...(sheet?{sheet}:{}),...(token?{token}:{})}))f.append(k,v);return f;}
-  function reset(){setPreview(null);setConfirmed(false);setResults(null)}
+  const [decisions,setDecisions]=useState([]),[reviewIndex,setReviewIndex]=useState(null);
+  const readyToSave=!!preview&&decisions.length===preview.unknown.length&&decisions.every(d=>d==='add'||d==='skip');
+  const addedCount=decisions.filter(d=>d==='add').length,skippedCount=decisions.filter(d=>d==='skip').length;
+  function choose(action){
+    const next=decisions.map((d,i)=>i===reviewIndex?action:d);
+    setDecisions(next);setConfirmed(false);
+    const following=reviewIndex+1<next.length?reviewIndex+1:next.findIndex(d=>!d);
+    setReviewIndex(following<0?null:following);
+  }
+  function form(token){const f=new FormData();f.append('file',file);for(const [k,v] of Object.entries({reportDate,dateOrder,hourUnit,activityUnit,finalized:String(finalized),...(sheet?{sheet}:{}),...(token?{token,employeeDecisions:JSON.stringify(decisions)}:{})}))f.append(k,v);return f;}
+  function reset(){setPreview(null);setConfirmed(false);setResults(null);setReviewIndex(null);setDecisions([])}
   const current=preview?.days[idx];
   return <>
     <Panel title="Import tracking report" description="CSV, XLS or XLSX · up to 4 MiB. Dates from the file take priority.">
@@ -376,18 +386,24 @@ function ImportReports({say,onSaved,go}){
         <Field label="Unformatted activity numbers"><select value={activityUnit} disabled={busy} onChange={e=>{setActivityUnit(e.target.value);reset()}}><option value="percent">0–100 percentage</option><option value="fraction">0–1 fractions</option></select></Field>
       </div>
       {sheets.length>1&&<Field label="Worksheet to import (one sheet at a time)"><select disabled={busy} value={sheet} onChange={e=>{setSheet(e.target.value);reset()}}><option value="">First matching sheet</option>{sheets.map(s=><option key={s}>{s}</option>)}</select></Field>}
-      <div className="hr-actions"><Check checked={finalized} disabled={busy} onChange={v=>{setFinalized(v);reset()}}>Completed workday report</Check><Button variant="primary" disabled={!file||busy} onClick={()=>run(async()=>{if(file.size>4*1024*1024)throw Error('Split files over 4 MiB.');const p=await api('/api/upload/preview',{method:'POST',body:form()});setPreview(p);setSheets(p.sheets||[]);setIdx(0);setConfirmed(false);setResults(null)})}>{busy?'Working…':'Validate & preview'}</Button></div>
+      <div className="hr-actions"><Check checked={finalized} disabled={busy} onChange={v=>{setFinalized(v);reset()}}>Completed workday report</Check><Button variant="primary" disabled={!file||busy} onClick={()=>run(async()=>{if(file.size>4*1024*1024)throw Error('Split files over 4 MiB.');const p=await api('/api/upload/preview',{method:'POST',body:form()});setPreview(p);setSheets(p.sheets||[]);setIdx(0);setConfirmed(false);setResults(null);setDecisions(p.unknown.map(()=>null));setReviewIndex(p.unknown.length?0:null)})}>{busy?'Working…':'Validate & preview'}</Button></div>
     </Panel>
     {preview&&<Panel title="Review import" description={'Worksheet: '+preview.sheet+' · '+preview.days.length+' dates'}>
       <div className="hr-import-summary"><div><strong>{preview.days.reduce((n,d)=>n+d.incoming,0)}</strong><small>Incoming records</small></div><div><strong>{preview.unknown.length}</strong><small>New names to verify</small></div><div><strong>{preview.days.reduce((n,d)=>n+d.invalid,0)}</strong><small>Rows needing review</small></div><div><strong>{preview.days.reduce((n,d)=>n+d.retained.length,0)}</strong><small>Existing rows retained</small></div></div>
-      {!!preview.unknown.length&&<p className="hr-notice">New names are added as pending verification and cannot receive emails until activated: {preview.unknown.join(', ')}</p>}
+      {!!preview.unknown.length&&<div className="hr-notice"><div><strong>{readyToSave?'New employee decisions reviewed':'New employees require your review'}</strong><span>{addedCount} to add · {skippedCount} not added · {preview.unknown.length-addedCount-skippedCount} remaining</span></div><Button disabled={busy||!!results} onClick={()=>{const i=decisions.findIndex(d=>!d);setReviewIndex(i<0?0:i)}}>{readyToSave?'Review choices':'Review new employees'}</Button></div>}
       <Field label="Review date"><select value={idx} disabled={busy} onChange={e=>setIdx(+e.target.value)}>{preview.days.map((d,i)=><option key={d.date} value={i}>{fmtDate(d.date)} — {d.incoming} incoming, {d.existing} stored</option>)}</select></Field>
       {current&&<>{current.retained.length>0&&<p className="hr-notice">Existing rows omitted in this file will be kept: {current.retained.join(', ')}</p>}{current.missing.length>0&&<p className="hr-notice">Missing expected employees: {current.missing.join(', ')}</p>}
-      <Table headers={['Employee','Hours','Activity','Validation']}>{current.rows.map((r,i)=><tr key={i}><td>{r.name}</td><td>{hrs(r.hours)}</td><td>{r.activity==null?'—':r.activity+'%'}</td><td>{r.dataIssues.length?<span className="hr-negative">{r.dataIssues.join('; ')}</span>:r.exception||'Valid'}</td></tr>)}</Table></>}
-      <div className="hr-actions hr-footer-actions"><Check checked={confirmed} disabled={busy||!!results} onChange={setConfirmed}>I reviewed the dates, values and existing data. Save corrections without removing omitted records.</Check>
-      <Button variant="primary" disabled={busy||!confirmed||!!results} onClick={()=>run(async()=>{const r=await api('/api/upload',{method:'POST',body:form(preview.token)});setResults(r);if(r.savedDates.length)onSaved(r.savedDates.at(-1));say(r.savedDates.length+' dates saved; '+r.results.filter(x=>x.status==='not saved').length+' not saved.',r.results.some(x=>x.status==='not saved')?'bad':'good')})}>Confirm & save</Button></div>
+      <Table headers={['Employee','Hours','Activity','Validation']}>{current.rows.map((r,i)=><tr key={i}><td>{r.name}</td><td>{hrs(r.hours)}</td><td>{r.activity==null?'—':r.activity+'%'}</td><td>{r.dataIssues.length?<span className="hr-negative">{r.dataIssues.join('; ')}</span>:r.exception||'Valid'}{r.exception==='Unmatched employee'&&(()=>{const i=preview.unknown.findIndex(n=>n.trim().replace(/\s+/g,' ').toLowerCase()===r.name.trim().replace(/\s+/g,' ').toLowerCase());return i>=0&&<small>{decisions[i]==='add'?'Add as pending verification':decisions[i]==='skip'?'Do not add to directory':'Decision required'}</small>})()}</td></tr>)}</Table></>}
+      <div className="hr-actions hr-footer-actions"><Check checked={confirmed} disabled={busy||!!results||!readyToSave} onChange={setConfirmed}>I reviewed the dates, values and existing data. Save corrections without removing omitted records.</Check>
+      <Button variant="primary" disabled={busy||!confirmed||!!results||!readyToSave} onClick={()=>run(async()=>{const r=await api('/api/upload',{method:'POST',body:form(preview.token)});setResults(r);if(r.savedDates.length)onSaved(r.savedDates.at(-1));say(r.savedDates.length+' dates saved; '+r.results.filter(x=>x.status==='not saved').length+' not saved.',r.results.some(x=>x.status==='not saved')?'bad':'good')})}>Confirm & save</Button></div>
     </Panel>}
-    {results&&<Panel title="Import results" actions={<Button variant="primary" onClick={()=>go('dashboard')}>Open dashboard</Button>}><Table headers={['Date','Result','Details']}>{results.results.map(r=><tr key={r.date}><td>{fmtDate(r.date)}</td><td><Chip value={r.status==='not saved'?'Failed':'Saved'}/></td><td>{r.error||r.status}</td></tr>)}</Table></Panel>}
+    {preview&&reviewIndex!==null&&<Dialog title="Employee not found" onClose={()=>setReviewIndex(null)} footer={<div className="hr-new-employee-actions"><Button variant="primary" onClick={()=>choose('add')}>Add employee</Button><button type="button" className="hr-quiet-action" onClick={()=>choose('skip')}>Don’t add</button></div>}>
+      <div className="hr-new-employee-heading"><span className="hr-new-employee-icon" aria-hidden="true">+</span><div><small>Employee {reviewIndex+1} of {preview.unknown.length}</small><h3>{preview.unknown[reviewIndex]}</h3></div></div>
+      <p>This employee is present in your uploaded sheet but not in the HR application.</p>
+      <div className="hr-employee-choice-note"><strong>Add employee</strong><p>Add to the directory when you save the report, pending HR verification. No reminders will be sent until verified and activated.</p><strong>Don’t add</strong><p>Keep their tracking row for review without creating an employee record or sending reminders.</p></div>
+      {decisions[reviewIndex]&&<p className="hr-muted">Current choice: {decisions[reviewIndex]==='add'?'Add employee':'Don’t add'}</p>}
+    </Dialog>}
+    {results&&<Panel title="Import results" actions={<Button variant="primary" onClick={()=>go('dashboard')}>Open dashboard</Button>}>{(results.newMembers?.length>0||results.ignoredMembers?.length>0)&&<p className="hr-notice">{results.newMembers?.length||0} new employees added for verification · {results.ignoredMembers?.length||0} employees not added</p>}<Table headers={['Date','Result','Details']}>{results.results.map(r=><tr key={r.date}><td>{fmtDate(r.date)}</td><td><Chip value={r.status==='not saved'?'Failed':'Saved'}/></td><td>{r.error||r.status}</td></tr>)}</Table></Panel>}
   </>
 }
 const employeeFields=[['name','Full name'],['email','Email address'],['department','Department'],['manager','Manager'],['teamLead','Team leader'],['externalId','Tracking system ID'],['joiningDate','Joining date','date'],['leavingDate','Last/ending date (first non-working day)','date'],['pauseUntil','Pause reminders through','date']];
@@ -544,12 +560,20 @@ function Settings({status,say,refresh}){
     <Panel title="Tracking integration" description="Current source: manual Hubstaff CSV or Excel import. The processing layer supports normalized daily records and tracking-system IDs. Live API integration is not enabled until your replacement tracker is ready."/>
   </>
 }
-function Audit({say}){
+function Audit({say,employees}){
   const {data,loading,reload}=useRemote('/api/hr/audit',say);const [search,setSearch]=useState(''),[selected,setSelected]=useState(null);
-  const records=(data?.events||[]).filter(e=>!search||[e.actor,e.action,e.subject].join(' ').toLowerCase().includes(search.toLowerCase()));
-  return <Panel title="Recent audit activity" description="Latest 200 administrative changes. Delivery attempts are stored separately with each reminder." actions={<Button onClick={reload}>Refresh</Button>}>
-    <Field label="Search audit log"><input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Actor, action or subject"/></Field>
-    <Table headers={['Time','Actor','Action','Subject','Details']} empty={!records.length?(loading?'Loading…':'No audit entries yet.'):null}>{records.map(r=><tr key={r._id}><td>{fmtWhen(r.at)}</td><td>{r.actor}</td><td>{r.action}</td><td>{r.subject}</td><td><Button onClick={()=>setSelected(r)}>View</Button></td></tr>)}</Table>
-    {selected&&<Dialog title="Audit details" onClose={()=>setSelected(null)}><p>{selected.action} · {selected.subject}</p><pre className="hr-audit-data">{JSON.stringify(selected.details||{},null,2)}</pre></Dialog>}
+  const byId=useMemo(()=>new Map(employees.map(e=>[String(e._id),e.name])),[employees]);
+  const records=(data?.events||[]).map(e=>({...e,display:describeAudit(e,byId)})).filter(e=>!search||[e.actor,e.action,e.display.actionLabel,e.display.subject,e.display.summary,...e.display.people].join(' ').toLowerCase().includes(search.toLowerCase()));
+  const names=(list,empty)=>list?.length?<ul className="hr-audit-people">{list.map((name,i)=><li key={i}>{name}</li>)}</ul>:<p className="hr-muted">{empty}</p>;
+  return <Panel title="Recent audit activity" description="Latest 200 administrative changes. Delivery attempts are stored separately with each reminder." actions={<Button onClick={reload}>Refresh</Button>} className="hr-audit-panel">
+    <Field label="Search audit log"><input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Employee, actor, action or subject"/></Field>
+    <Table headers={['Time','Actor','Action','Subject','Details']} empty={!records.length?(loading?'Loading…':'No matching audit entries.'):null}>{records.map(r=><tr key={r._id}><td className="hr-audit-time">{fmtWhen(r.at)}</td><td>{r.actor}</td><td><strong>{r.display.actionLabel}</strong></td><td><strong>{r.display.subject}</strong>{r.display.summary&&<small className="hr-audit-summary">{r.display.summary}</small>}{r.action==='employee.bulk'&&r.display.people.length>0&&<small className="hr-audit-preview">{r.display.people.slice(0,3).join(', ')}{r.display.people.length>3?' +'+(r.display.people.length-3)+' more':''}</small>}</td><td><Button onClick={()=>setSelected(r)}>View</Button></td></tr>)}</Table>
+    {selected&&<Dialog title="Audit details" onClose={()=>setSelected(null)} footer={<Button onClick={()=>setSelected(null)}>Close</Button>}>
+      <div className="hr-audit-detail-header"><h3>{selected.display.actionLabel}</h3><strong>{selected.display.subject}</strong><p>{fmtWhen(selected.at)} · {selected.actor}</p>{selected.display.summary&&<div className="hr-notice">{selected.display.summary}</div>}</div>
+      {selected.action==='employee.bulk'&&<><h3>Selected employees</h3>{names(selected.display.people,'No employee names available.')}{selected.display.unresolved>0&&<p className="hr-muted">{selected.display.unresolved} historical employee record(s) could not be resolved.</p>}</>}
+      {selected.action==='employee.import'&&<><h3>Added for verification</h3>{names(selected.details?.added,'None')}<h3>Not added</h3>{names(selected.details?.ignored,'None')}</>}
+      {selected.display.changes.length>0&&<><h3>Changes</h3><dl className="hr-audit-changes">{selected.display.changes.map((c,i)=><div key={i}><dt>{c.label}</dt><dd>{c.before!==undefined&&<><span className="hr-muted">{c.before}</span> → </>}{c.value}</dd></div>)}</dl></>}
+      <details className="hr-audit-technical"><summary>Technical record</summary><pre className="hr-audit-data">{JSON.stringify({action:selected.action,subject:selected.subject,details:selected.details||{}},null,2)}</pre></details>
+    </Dialog>}
   </Panel>
 }

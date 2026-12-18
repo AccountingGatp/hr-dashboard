@@ -14,7 +14,7 @@ function employeeLookup(employees) {
   return {find:r=>r.employeeId?byId.get(String(r.employeeId))||null:r.externalId?byExternal.get(r.externalId)||null:byName.get(key(r.name))||null,byName,byId,byExternal};
 }
 function dayPolicy(emp,settings,date) {
-  const status=emp?.status||'active';
+  const status=emp?(emp.status||'active'):'unmatched';
   const leave=emp?.leaves?.find(l=>l.date===date);
   const holiday=settings.holidays?.find(h=>h.date===date);
   const weekday=validDate(date)?new Date(date+'T00:00:00Z').getUTCDay():-1;
@@ -87,7 +87,7 @@ function evaluateRow(raw,emp,settings,date,report={},today=dateKey()) {
     return 'Ready';
   }
   return {...raw,displayName:emp?.name||raw.name,employeeId:emp?String(emp._id):raw.employeeId||null,
-    known:!!emp,email,policy,legacyPolicy:!raw.policy,employeeStatus:emp?.status||'active',
+    known:!!emp,email,policy,legacyPolicy:!raw.policy,employeeStatus:emp?(emp.status||'active'):'unmatched',
     department:policy.department||'',manager:policy.manager||'',teamLead:policy.teamLead||'',
     exclude:!!emp?.exclude,excludeActivity:!!emp?.excludeActivity,excludeHours:!!emp?.excludeHours,
     missing,dataIssues:[...new Set(issues)],hold,exception:policy.exception,

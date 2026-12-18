@@ -47,7 +47,7 @@ function normalizeDays(days,employees,settings) {
       const row={name:emp?.name||r.name,sourceName:r.name,employeeId:id,hours:validMeasure(r.hours,24)?r.hours:null,
         activity:validMeasure(r.activity,100)?r.activity:null,timeText:r.timeText||'',
         dataIssues:[...new Set([...(r.dataIssues||[]),...(!validMeasure(r.hours,24)?['Invalid hours']:[]),...(!validMeasure(r.activity,100)?['Invalid activity']:[])])],
-        policy:dayPolicy(emp||{status:'pending'},settings,day.reportDate)};
+        policy:dayPolicy(emp,settings,day.reportDate)};
       seen.set(k,row);out.push(row);
     }
     return {reportDate:day.reportDate,rows:out};
@@ -72,35 +72,52 @@ async function prepare(file,opts) {
   }
   // Hash business data only; avoid raw Mongoose documents and volatile timestamps.
   const fingerprint=digest({days:normalized.days,unknown:normalized.unknown,compare:compare.map(({date,version,retained,missing})=>({date,version,retained,missing})),opts,file:digest(file.buffer),filename:file.originalname});
-  return {parsed,normalized,compare,fingerprint};
+  return {parsed,normalized,compare,fingerprint,settings};
 }
 async function preview(file,body,actor) {
   const opts=options(body),p=await prepare(file,opts);
   return {sheet:p.parsed.sheetName,sheets:p.parsed.sheetNames,days:p.compare,unknown:p.normalized.unknown,duplicates:p.parsed.skipped.duplicatesIgnored,
     token:issue('import',{actor,fingerprint:p.fingerprint}),finalized:opts.finalized};
 }
+// Decisions follow the signed preview's unique, ordered list of unknown names.
+function reviewDecisions(raw,unknown) {
+  if(raw===undefined&&unknown.length===0)return [];
+  let decisions;
+  try{decisions=typeof raw==='string'?JSON.parse(raw):null;}catch{throw fail('Invalid employee decisions. Preview the report again.');}
+  if(!Array.isArray(decisions)||decisions.length!==unknown.length||decisions.some(d=>d!=='add'&&d!=='skip'))
+    throw fail('Choose Add employee or Don’t add for every unmatched employee before saving.');
+  return decisions;
+}
 async function commit(file,body,actor) {
   const opts=options(body),approval=read('import',body.token);
   if(!approval||approval.actor!==actor)throw fail('Preview the report again before saving.',409);
   const p=await prepare(file,opts);
   if(p.fingerprint!==approval.fingerprint)throw fail('File, employee mapping, settings or report changed. Preview again.',409);
-  // New source names are never automatically authorized to receive emails.
-  const newMembers=[];
-  for(const name of p.normalized.unknown){
+  // Reject absent, incomplete or tampered decisions before mutating the roster or reports.
+  const decisions=reviewDecisions(body.employeeDecisions,p.normalized.unknown);
+  const newMembers=[],ignoredMembers=[];
+  for(const [i,name] of p.normalized.unknown.entries()){
+    if(decisions[i]==='skip'){ignoredMembers.push(name);continue;}
     const lookupName=key(name);
     const result=await Employee.updateOne({lookupName},{$setOnInsert:{name,lookupName,email:'',status:'pending',exclude:/^hr$/i.test(name)}},{upsert:true});
     if(result.upsertedCount)newMembers.push(name);
   }
+  if(newMembers.length||ignoredMembers.length)await audit(actor,'employee.import','Upload employee review',{added:newMembers,ignored:ignoredMembers});
   const employees=await Employee.find().sort({name:1}).lean(),lookup=employeeLookup(employees);
+  const skippedKeys=new Set(ignoredMembers.map(key));
   const results=[];
   for(const day of p.normalized.days) {
-    const rows=day.rows.map(r=>({...r,employeeId:r.employeeId||String(lookup.find(r)?._id||'')}));
+    const rows=day.rows.map(r=>{
+      if(r.employeeId||skippedKeys.has(key(r.sourceName)))return r;
+      const emp=lookup.find(r);
+      return {...r,employeeId:String(emp?._id||''),policy:dayPolicy(emp,p.settings,day.reportDate)};
+    });
     try {
       const replaced=await saveReport(day.reportDate,file.originalname,rows,{merge:true,protectHistory:true,expectedVersion:p.compare.find(d=>d.date===day.reportDate).version,actor,finalized:opts.finalized,resolveEmployee:r=>lookup.find(r)?._id?.toString()});
       results.push({date:day.reportDate,status:replaced?'merged':'saved'});
       await audit(actor,'report.import',day.reportDate,{filename:file.originalname,rows:rows.length,replaced,finalized:opts.finalized});
     }catch(err){results.push({date:day.reportDate,status:'not saved',error:err.status?err.message:'Could not save this date. Existing records were retained.'});}
   }
-  return {results,newMembers,savedDates:results.filter(r=>r.status!=='not saved').map(r=>r.date)};
+  return {results,newMembers,ignoredMembers,savedDates:results.filter(r=>r.status!=='not saved').map(r=>r.date)};
 }
-module.exports={preview,commit,normalizeDays,parseInput,options};
+module.exports={preview,commit,normalizeDays,parseInput,options,reviewDecisions};
