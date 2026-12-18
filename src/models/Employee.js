@@ -23,12 +23,24 @@ const EmployeeSchema = new mongoose.Schema(
     excludeActivity: { type: Boolean, default: false },
     excludeHours: { type: Boolean, default: false },
     note: { type: String, default: '' },
+    status: { type: String, enum: ['active','inactive','pending'], default: 'active' },
+    department: { type: String, default: '' },
+    manager: { type: String, default: '' },
+    teamLead: { type: String, default: '' },
+    joiningDate: { type: String, default: '' },
+    leavingDate: { type: String, default: '' },
+    activityThreshold: { type: Number, default: null, min: 0, max: 100 },
+    hoursThreshold: { type: Number, default: null, min: 0, max: 24 },
+    pauseUntil: { type: String, default: '' },
+    externalId: { type: String, default: '' },
+    aliases: { type: [String], default: [] },
+    leaves: { type: [{ _id: false, date: String, fraction: Number, note: String }], default: [] },
   },
   { timestamps: true }
 );
 
 EmployeeSchema.pre('validate', function () {
-  if (this.name) this.lookupName = this.name.trim().toLowerCase();
+  if (this.name) this.lookupName = this.name.trim().replace(/\s+/g,' ').toLowerCase();
 });
 
 module.exports = mongoose.model('Employee', EmployeeSchema);

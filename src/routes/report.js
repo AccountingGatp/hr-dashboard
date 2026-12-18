@@ -4,7 +4,9 @@ const multer = require('multer');
 const Employee = require('../models/Employee');
 const Report = require('../models/Report');
 const Setting = require('../models/Setting');
-const { parseDays, guessReportDate } = require('../lib/parse');
+const {preview,commit}=require('../lib/ingest');
+const {validDate,isEmail,validMeasure}=require('../lib/policy');
+const {audit}=require('../lib/audit');
 const { saveReport, noClaims } = require('../lib/saveReport');
 const { buildDashboard, buildHistory, buildMemberHistory } = require('../lib/evaluate');
 
@@ -13,7 +15,7 @@ const router = express.Router();
 // Vercel's filesystem is read-only. Parse the temporary in-memory upload.
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 4 * 1024 * 1024, files: 1, fields: 2 },
+  limits: { fileSize: 4 * 1024 * 1024, files: 1, fields: 8 },
   fileFilter: (req, file, cb) => {
     if (/\.(csv|xlsx|xls)$/i.test(file.originalname)) return cb(null, true);
     cb(Object.assign(new Error('Upload the Hubstaff report as .csv, .xlsx or .xls.'), { status: 400 }));
@@ -25,7 +27,8 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 /** One day: rows, thresholds, who is flagged. ?date=YYYY-MM-DD for an older day. */
 router.get('/dashboard', async (req, res, next) => {
   try {
-    const date = DATE_RE.test(req.query.date || '') ? req.query.date : undefined;
+    if(req.query.date!==undefined&&!validDate(req.query.date))return res.status(400).json({error:'Invalid report date.'});
+    const date=req.query.date||undefined;
     res.json(await buildDashboard(date));
   } catch (err) {
     next(err);
@@ -55,99 +58,74 @@ router.get('/member/:name/history', async (req, res, next) => {
  * Upload a Hubstaff report. Saved under its own date, so history builds up.
  * Uploading the same date again replaces just that day.
  */
-router.post('/upload', upload.single('file'), async (req, res, next) => {
-  if (!req.file) return res.status(400).json({ error: 'Choose a file first.' });
-  try {
-    // A file with a date column is split into a day per date, so a multi-day
-    // export fills in history in one go.
-    let parsed;
-    try { parsed = parseDays(req.file.buffer, { minMembersPerDay: 1 }); }
-    catch (err) { return res.status(400).json({ error: 'Invalid Hubstaff report: ' + err.message }); }
-    const fallbackDate = DATE_RE.test(req.body.reportDate || '')
-      ? req.body.reportDate
-      : guessReportDate(req.file.originalname);
-
-    const days = parsed.days.map((d) => ({
-      reportDate: d.reportDate || fallbackDate,
-      rows: d.rows,
-    }));
-
-    // Any name Hubstaff knows but we do not gets added to the team list with a
-    // blank email so HR can fill it in.
-    const existing = await Employee.find().select('lookupName').lean();
-    const known = new Set(existing.map((e) => e.lookupName));
-    const newNames = [];
-    for (const day of days) {
-      for (const row of day.rows) {
-        const key = row.name.trim().toLowerCase();
-        if (!known.has(key)) {
-          known.add(key);
-          newNames.push(row.name);
-        }
-      }
-    }
-
-    if (newNames.length) {
-      await Employee.insertMany(
-        newNames.map((name) => ({
-          name,
-          lookupName: name.trim().toLowerCase(),
-          email: '',
-          exclude: /^hr$/i.test(name.trim()),
-        })),
-        { ordered: false }
-      ).catch(() => {});
-    }
-
-    const replacedDates = [];
-    for (const day of days) {
-      if (await saveReport(day.reportDate, req.file.originalname, day.rows)) replacedDates.push(day.reportDate);
-    }
-
-    // Show the newest day that was just loaded.
-    const newest = days.map((d) => d.reportDate).sort().pop();
-    const dashboard = await buildDashboard(newest);
-    res.json({
-      ...dashboard,
-      addedMembers: newNames,
-      savedDates: days.map((d) => d.reportDate).sort(),
-      replacedExisting: replacedDates.includes(newest),
-      replacedDates,
-    });
-  } catch (err) {
-    next(err);
-  }
+router.post('/upload/preview',upload.single('file'),async(req,res)=>{
+  if(!req.file)return res.status(400).json({error:'Choose a file first.'});
+  res.json(await preview(req.file,req.body,req.user));
 });
-
-/** Delete one stored day. */
-router.delete('/report/:date', async (req, res, next) => {
-  try {
-    if (!DATE_RE.test(req.params.date)) return res.status(400).json({ error: 'Bad date.' });
-    const result = await Report.deleteOne({ reportDate: req.params.date, rows: noClaims });
-    if (!result.deletedCount && await Report.exists({ reportDate: req.params.date })) return res.status(409).json({ error: 'An email is in progress or needs IT verification. Report cannot be deleted yet.' });
-    res.json(await buildDashboard());
-  } catch (err) {
-    next(err);
-  }
+router.post('/upload',upload.single('file'),async(req,res)=>{
+  if(!req.file)return res.status(400).json({error:'Choose a file first.'});
+  res.json(await commit(req.file,req.body,req.user));
 });
-
-/** Thresholds and CC list. */
-router.patch('/settings', async (req, res, next) => {
-  try {
-    const settings = await Setting.load();
-    if (req.body.activityThreshold !== undefined) {
-      settings.activityThreshold = Math.max(0, Math.min(100, Number(req.body.activityThreshold) || 0));
-    }
-    if (req.body.hoursThreshold !== undefined) {
-      settings.hoursThreshold = Math.max(0, Math.min(24, Number(req.body.hoursThreshold) || 0));
-    }
-    if (req.body.ccEmails !== undefined) settings.ccEmails = String(req.body.ccEmails).trim();
-    await settings.save();
-    const date = DATE_RE.test(req.body.date || '') ? req.body.date : undefined;
-    res.json(await buildDashboard(date));
-  } catch (err) {
-    next(err);
+router.delete('/report/:date',async(req,res)=>{
+  if(!validDate(req.params.date))return res.status(400).json({error:'Invalid date.'});
+  const result=await Report.updateOne({reportDate:req.params.date,rows:noClaims,archivedAt:null},{$set:{archivedAt:new Date()}});
+  if(!result.matchedCount)return res.status(409).json({error:'Report is archived, missing, or has an unresolved email.'});
+  await audit(req.user,'report.archive',req.params.date);
+  res.json({ok:true});
+});
+router.post('/report/:date/restore',async(req,res)=>{
+  if(!validDate(req.params.date))return res.status(400).json({error:'Invalid date.'});
+  const result=await Report.updateOne({reportDate:req.params.date,archivedAt:{$ne:null}},{$set:{archivedAt:null}});
+  if(!result.matchedCount)return res.status(404).json({error:'Archived report not found.'});
+  await audit(req.user,'report.restore',req.params.date);res.json({ok:true});
+});
+router.patch('/report/:date/finalize',async(req,res)=>{
+  if(!validDate(req.params.date)||typeof req.body.finalized!=='boolean')return res.status(400).json({error:'Invalid report status.'});
+  const result=await Report.updateOne({reportDate:req.params.date,rows:noClaims,archivedAt:null},{$set:{finalized:req.body.finalized}});
+  if(!result.matchedCount)return res.status(409).json({error:'Report is unavailable or email delivery requires verification.'});
+  await audit(req.user,'report.finalize',req.params.date,{finalized:req.body.finalized});res.json({ok:true});
+});
+function settingsView(s) {
+  return {activityThreshold:s.activityThreshold,hoursThreshold:s.hoursThreshold,ccEmails:s.ccEmails||'',
+    emailsEnabled:s.emailsEnabled!==false,activityEmailsEnabled:s.activityEmailsEnabled!==false,hoursEmailsEnabled:s.hoursEmailsEnabled!==false,
+    workdays:s.workdays||[0,1,2,3,4,5,6],holidays:s.holidays||[],timezone:process.env.REPORT_TIMEZONE||'Asia/Kolkata'};
+}
+router.get('/settings',async(req,res)=>res.json(settingsView(await Setting.load())));
+router.patch('/settings',async(req,res)=>{
+  const s=await Setting.load(),patch={};
+  for(const [k,max] of [['activityThreshold',100],['hoursThreshold',24]])if(req.body[k]!==undefined){
+    if(!validMeasure(req.body[k],max))return res.status(400).json({error:'Invalid '+k});
+    patch[k]=req.body[k];
   }
+  for(const k of ['emailsEnabled','activityEmailsEnabled','hoursEmailsEnabled'])if(req.body[k]!==undefined){
+    if(typeof req.body[k]!=='boolean')return res.status(400).json({error:'Invalid '+k});
+    patch[k]=req.body[k];
+  }
+  if(req.body.ccEmails!==undefined){
+    const cc=String(req.body.ccEmails).trim();
+    if(cc&&(!cc.split(',').every(e=>isEmail(e))||cc.length>1000))return res.status(400).json({error:'Enter valid comma-separated CC addresses.'});
+    patch.ccEmails=cc;
+  }
+  if(req.body.workdays!==undefined){
+    if(!Array.isArray(req.body.workdays)||!req.body.workdays.every(d=>Number.isInteger(d)&&d>=0&&d<=6))return res.status(400).json({error:'Invalid working days.'});
+    patch.workdays=[...new Set(req.body.workdays)];
+  }
+  const before=settingsView(s);
+  Object.assign(s,patch);await s.save();
+  await audit(req.user,'settings.update','global',{before,patch});
+  res.json(settingsView(s));
+});
+router.put('/holidays',async(req,res)=>{
+  const {date,note=''}=req.body||{};
+  if(!validDate(date)||typeof note!=='string'||note.length>1000)return res.status(400).json({error:'Enter a valid holiday date.'});
+  const s=await Setting.load();
+  s.holidays=[...(s.holidays||[]).filter(h=>h.date!==date),{date,note}];await s.save();
+  await audit(req.user,'holiday.save',date,{note});res.json(settingsView(s));
+});
+router.delete('/holidays/:date',async(req,res)=>{
+  if(!validDate(req.params.date))return res.status(400).json({error:'Invalid holiday date.'});
+  const s=await Setting.load();s.holidays=(s.holidays||[]).filter(h=>h.date!==req.params.date);await s.save();
+  await audit(req.user,'holiday.remove',req.params.date);res.json(settingsView(s));
 });
 
 /** The placeholder list, shown as clickable chips in the editor. */
@@ -191,6 +169,7 @@ router.patch('/templates', async (req, res, next) => {
     settings.templates[kind] = { subject, body };
     settings.markModified('templates');
     await settings.save();
+    await audit(req.user,'template.update',kind);
     res.json({ templates: settings.templates });
   } catch (err) {
     next(err);
@@ -208,6 +187,7 @@ router.post('/templates/reset', async (req, res, next) => {
     settings.templates[kind] = Setting.DEFAULT_TEMPLATES[kind];
     settings.markModified('templates');
     await settings.save();
+    await audit(req.user,'template.update',kind);
     res.json({ templates: settings.templates });
   } catch (err) {
     next(err);

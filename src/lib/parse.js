@@ -6,42 +6,30 @@ const XLSX = require('xlsx');
 /* value helpers                                                       */
 /* ------------------------------------------------------------------ */
 
-// "8:11:22" -> 8.1894 | "8:11" -> 8.183 | 0.3549 (excel day fraction) -> 8.517
-function toHours(value) {
-  if (value === null || value === undefined || value === '') return 0;
-  if (value instanceof Date && !Number.isNaN(value.getTime())) {
-    // A duration cell read as a date sits on the Excel epoch (1899-12-30), so
-    // whole days past the epoch are hours too: 31:43:39 lands on 1900-01-01.
-    const epoch = Date.UTC(1899, 11, 30);
-    const days = Math.floor((Date.UTC(value.getFullYear(), value.getMonth(), value.getDate()) - epoch) / 86400000);
-    return round(days * 24 + value.getHours() + value.getMinutes() / 60 + value.getSeconds() / 3600, 4);
-  }
-  if (typeof value === 'number') {
-    // Excel stores durations as a fraction of a day. Anything under 2 is
-    // treated as a day fraction; larger numbers are already hours.
-    return value <= 2 ? round(value * 24, 4) : round(value, 4);
-  }
+// Parse unformatted numbers as decimal hours. Only explicit Excel duration
+// formats (or an explicitly selected input unit) use day fractions.
+function toHours(value, format = '', unit = 'hours') {
+  if (value === null || value === undefined || String(value).trim() === '') return null;
+  if (value instanceof Date) return null; // Report durations must not be calendar dates.
   const text = String(value).trim();
-  if (!text) return 0;
   if (text.includes(':')) {
-    const parts = text.split(':').map((p) => parseFloat(p) || 0);
-    const [h = 0, m = 0, s = 0] = parts;
-    return round(h + m / 60 + s / 3600, 4);
+    const m = text.match(/^(\d{1,3}):([0-5]\d)(?::([0-5]\d(?:\.\d+)?))?$/);
+    if (!m) return null;
+    const h = +m[1]+(+m[2])/60+(+(m[3]||0))/3600;
+    return h<=24?round(h,6):null;
   }
-  const num = parseFloat(text.replace(/[^0-9.\-]/g, ''));
-  if (Number.isNaN(num)) return 0;
-  return num <= 2 ? round(num * 24, 4) : round(num, 4);
+  if (!/^\d+(?:\.\d+)?$/.test(text)) return null;
+  const n=Number(text);
+  const h=(unit==='excel'||/\[h+\]|h{1,2}:m{1,2}|m{1,2}:s{1,2}/i.test(format))?n*24:n;
+  return Number.isFinite(h)&&h>=0&&h<=24?round(h,6):null;
 }
-
-// "36%" -> 36 | 0.36 -> 36 | 36 -> 36
-function toPercent(value) {
-  if (value === null || value === undefined || value === '') return 0;
-  if (typeof value === 'number') return round(value <= 1 ? value * 100 : value, 2);
-  const text = String(value).trim();
-  const num = parseFloat(text.replace(/[^0-9.\-]/g, ''));
-  if (Number.isNaN(num)) return 0;
-  if (text.includes('%')) return round(num, 2);
-  return round(num <= 1 ? num * 100 : num, 2);
+function toPercent(value, format = '', unit = 'percent') {
+  if (value === null || value === undefined || String(value).trim() === '') return null;
+  const text=String(value).trim();
+  if (!/^\d+(?:\.\d+)?\s*%?$/.test(text)) return null;
+  let n=Number(text.replace(/%/g,'').trim());
+  if (!text.includes('%') && (unit==='fraction'||format.includes('%'))) n*=100;
+  return Number.isFinite(n)&&n>=0&&n<=100?round(n,4):null;
 }
 
 // 8.1894 -> "8:11:22"
@@ -54,24 +42,26 @@ function hoursToText(hours) {
 }
 
 /** Excel serial, Date, or text -> YYYY-MM-DD (or '' when it isn't a date). */
-function toDateKey(value) {
+function toDateKey(value, order = 'DMY', date1904 = false) {
+  const {validDate}=require('./policy');
+  const checked=d=>validDate(d)?d:'';
   if (value === null || value === undefined || value === '') return '';
   if (value instanceof Date && !Number.isNaN(value.getTime())) {
-    return `${value.getFullYear()}-${pad(value.getMonth() + 1)}-${pad(value.getDate())}`;
+    return checked(`${value.getFullYear()}-${pad(value.getMonth() + 1)}-${pad(value.getDate())}`);
   }
   if (typeof value === 'number') {
     // Excel day serial: 1 = 1900-01-01, with the well-known 1900 leap bug.
     if (value < 20000 || value > 60000) return '';
-    const ms = Math.round((value - 25569) * 86400000);
+    const ms = Math.round((value - 25569 + (date1904 ? 1462 : 0)) * 86400000);
     const d = new Date(ms);
     if (Number.isNaN(d.getTime())) return '';
-    return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
+    return checked(`${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`);
   }
   const text = String(value).trim();
-  let m = text.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
-  if (m) return `${m[1]}-${pad(m[2])}-${pad(m[3])}`;
-  m = text.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})/); // dd/mm/yyyy
-  if (m) return `${m[3]}-${pad(m[2])}-${pad(m[1])}`;
+  let m = text.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:T.*)?$/);
+  if (m) return checked(`${m[1]}-${pad(m[2])}-${pad(m[3])}`);
+  m = text.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/); // dd/mm/yyyy
+  if (m) return checked(`${m[3]}-${pad(order==='MDY'?m[1]:m[2])}-${pad(order==='MDY'?m[2]:m[1])}`);
   return '';
 }
 
@@ -134,18 +124,23 @@ function findHeader(grid) {
  *                    Default: 'sum' when the sheet has a project column.
  */
 function parseDays(filePath, options = {}) {
-  const wb = Buffer.isBuffer(filePath) ? XLSX.read(filePath, { type: 'buffer', cellDates: false, raw: true }) : XLSX.readFile(filePath, { cellDates: false, raw: true });
+  const wb = Buffer.isBuffer(filePath) ? XLSX.read(filePath, { type: 'buffer', cellDates: false, raw: true, cellNF: true }) : XLSX.readFile(filePath, { cellDates: false, raw: true, cellNF: true });
   const sheetNames = options.sheet ? [options.sheet] : wb.SheetNames;
 
   for (const sheetName of sheetNames) {
     if (!wb.Sheets[sheetName]) continue;
     const grid = XLSX.utils.sheet_to_json(wb.Sheets[sheetName], {
       header: 1,
-      blankrows: false,
+      blankrows: true,
       raw: true,
       defval: '',
     });
     const found = findHeader(grid);
+    const sheet=wb.Sheets[sheetName];
+    const origin=sheet['!ref']?XLSX.utils.decode_range(sheet['!ref']).s:{r:0,c:0};
+    const cell=(r,c)=>sheet[XLSX.utils.encode_cell({r:r+origin.r,c:c+origin.c})];
+    const format=(r,c)=>cell(r,c)?.z||'';
+    const value=(r,c)=>cell(r,c)?.v??grid[r]?.[c];
     if (!found) continue;
 
     const { headerRow, nameIdx, timeIdx, activityIdx, dateIdx, projectIdx } = found;
@@ -161,15 +156,18 @@ function parseDays(filePath, options = {}) {
       const name = String(row[nameIdx] ?? '').trim();
       if (!name || SKIP_NAMES.test(name)) continue;
 
-      const dateKey = dateIdx === -1 ? '' : toDateKey(row[dateIdx]);
+      const dateKey = dateIdx === -1 ? '' : toDateKey(value(r,dateIdx), options.dateOrder, wb.Workbook?.WBProps?.date1904===true);
       if (dateIdx !== -1 && !dateKey) {
         undatedRows++;
         continue;
       }
 
-      const hours = toHours(row[timeIdx]);
-      const activity = activityIdx === -1 ? 0 : toPercent(row[activityIdx]);
-      const key = name.toLowerCase();
+      const hours = toHours(value(r,timeIdx),format(r,timeIdx),options.hourUnit);
+      const activity = activityIdx === -1 ? null : toPercent(value(r,activityIdx),format(r,activityIdx),options.activityUnit);
+      const dataIssues=[];
+      if(hours===null)dataIssues.push('Missing or invalid working hours');
+      if(activity===null)dataIssues.push('Missing or invalid activity');
+      const key = name.trim().replace(/\s+/g,' ').toLowerCase();
 
       if (!days.has(dateKey)) days.set(dateKey, new Map());
       const people = days.get(dateKey);
@@ -179,25 +177,32 @@ function parseDays(filePath, options = {}) {
           name,
           hours,
           activity,
+          dataIssues,
           timeText:
             typeof row[timeIdx] === 'string' && String(row[timeIdx]).includes(':')
               ? String(row[timeIdx]).trim()
-              : hoursToText(hours),
+              : hours===null?'':hoursToText(hours),
         });
         continue;
       }
 
       if (mode === 'first') {
         duplicatesIgnored++;
+        people.get(key).dataIssues.push('Duplicate member rows — verify report');
         continue;
       }
 
       const prev = people.get(key);
-      const totalHours = prev.hours + hours;
-      prev.activity =
-        totalHours > 0 ? round((prev.activity * prev.hours + activity * hours) / totalHours, 2) : prev.activity;
-      prev.hours = round(totalHours, 4);
-      prev.timeText = hoursToText(prev.hours);
+      prev.dataIssues.push(...dataIssues);
+      if(prev.hours===null||hours===null||prev.activity===null||activity===null){
+        prev.hours=null;prev.activity=null;prev.timeText='';
+        prev.dataIssues.push('Invalid project-level data');continue;
+      }
+      const totalHours=prev.hours+hours;
+      prev.activity=totalHours>0?round((prev.activity*prev.hours+activity*hours)/totalHours,4):null;
+      prev.hours=totalHours<=24?round(totalHours,6):null;
+      if(prev.hours===null||prev.activity===null)prev.dataIssues.push('Invalid total duration or activity');
+      prev.timeText=prev.hours===null?'':hoursToText(prev.hours);
     }
 
     const all = [...days.entries()].map(([reportDate, people]) => ({
@@ -210,6 +215,7 @@ function parseDays(filePath, options = {}) {
     if (kept.length) {
       return {
         sheetName,
+        sheetNames: wb.SheetNames,
         hasDateColumn: dateIdx !== -1,
         days: kept.sort((a, b) => String(a.reportDate).localeCompare(String(b.reportDate))),
         skipped: {

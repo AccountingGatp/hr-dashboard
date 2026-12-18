@@ -13,20 +13,47 @@ test('HTTP smoke test: app assets, protected routes, login, isolated upload and 
   stub('../src/db',{connect:async()=>({connected:true}),dbState:()=>({connected:true})});
   let attempts=0;
   stub('../src/models/LoginAttempt',{init:async()=>{},findOneAndUpdate:async()=>({count:++attempts})});
-  let rows=[], employees=[], report=null;
+  let rows=[], employees=[], report=null, auditEvents=[], revisions=[], mailCalls=[];
+  stub('../src/models/AuditEvent',{init:async()=>{},create:async(e)=>{auditEvents.push(e)}});
+  stub('../src/models/ReportRevision',{init:async()=>{},updateOne:async(f,u)=>{revisions.push(structuredClone(u.$setOnInsert));return {matchedCount:1}}});
   stub('../src/models/Employee',{
     init:async()=>{}, countDocuments:async()=>employees.length,
     find:()=>({select:()=>({lean:async()=>employees}),sort:()=>({lean:async()=>employees})}),
-    insertMany:async(items)=>{employees.push(...items.map((e,i)=>({...e,_id:'e'+i})));},
+    updateOne:async(filter,op)=>{if(employees.some(e=>e.lookupName===filter.lookupName))return {upsertedCount:0};employees.push({...op.$setOnInsert,_id:'e'+employees.length});return {upsertedCount:1};},
   });
+  const get=(o,k)=>k.split('.').reduce((v,p)=>v?.[p],o);
+  const equal=(a,b)=>a instanceof Date||b instanceof Date?String(a)===String(b):a===b;
+  const matches=(r,f)=>Object.entries(f).every(([k,v])=>{
+    const val=get(r,k);
+    if(k==='$or')return v.some(q=>matches(r,q));
+    if(v&&typeof v==='object'&&!(v instanceof Date)){
+      if('$exists' in v)return (val!==undefined)===v.$exists;
+      if('$ne' in v)return !equal(val,v.$ne);
+      if('$in' in v)return v.$in.some(x=>x===null?val==null:equal(val,x));
+    }
+    return v===null?val==null:equal(val,v);
+  });
+  const setPath=(o,k,v)=>{const parts=k.split('.');const last=parts.pop();for(const p of parts)o=o[p]??=( {} );o[last]=v};
+  const updateReport=async(filter,op)=>{
+    if(!report||!matches(report,Object.fromEntries(Object.entries(filter).filter(([k])=>k!=='rows'))))return {matchedCount:0};
+    const row=filter.rows?.$elemMatch?report.rows.find(r=>matches(r,filter.rows.$elemMatch)):null;
+    if(filter.rows?.$elemMatch&&!row)return {matchedCount:0};
+    if(filter.rows?.$not&&report.rows.some(r=>r.activityMailClaim||r.hoursMailClaim))return {matchedCount:0};
+    for(const [k,v] of Object.entries(op.$set||{}))k.startsWith('rows.$.')?setPath(row,k.slice(7),v):setPath(report,k,v);
+    for(const [k,v] of Object.entries(op.$push||{})){const target=k.startsWith('rows.$.')?row:report,field=k.startsWith('rows.$.')?k.slice(7):k;setPath(target,field,[...(get(target,field)||[]),v]);}
+    report.updatedAt=new Date(Date.now()+Math.random()*1000);rows=report.rows;return {matchedCount:1};
+  };
   stub('../src/models/Report',{
     init:async()=>{},create:async(r)=>{report={...r,_id:'testReport',updatedAt:new Date()};rows=report.rows;return report;},
-    findOne:()=>({lean:async()=>report,sort:()=>({lean:async()=>report})}),
+    findOne:(filter={})=>({lean:async()=>report&&matches(report,filter)?structuredClone(report):null,sort:()=>({lean:async()=>report&&matches(report,filter)?structuredClone(report):null})}),
+    updateOne:updateReport,
     find:()=>({select:()=>({sort:()=>({lean:async()=>report?[{reportDate:report.reportDate}]:[]})})}),
   });
   const Setting=require('../src/models/Setting');
   Setting.init=async()=>{};
-  Setting.load=async()=>({activityThreshold:40,hoursThreshold:8.5,ccEmails:'',templates:Setting.DEFAULT_TEMPLATES});
+  const settings={activityThreshold:40,hoursThreshold:8.5,ccEmails:'',templates:Setting.DEFAULT_TEMPLATES,save:async()=>{}};
+  Setting.load=async()=>settings;
+  const mailer=require('../src/lib/mailer');stub('../src/lib/mailer',{...mailer,sendEmail:async(payload)=>{mailCalls.push(payload);return 'mock-smtp-message-id'}});
   const app=require('../server');
   const server=await new Promise(resolve=>{const s=app.listen(0,'127.0.0.1',()=>resolve(s));});
   const base='http://127.0.0.1:'+server.address().port;
@@ -48,7 +75,45 @@ test('HTTP smoke test: app assets, protected routes, login, isolated upload and 
     const invalid=new FormData();invalid.append('file',new Blob(['bad contents']),'bad.txt');
     assert.equal((await fetch(base+'/api/upload',{method:'POST',headers,body:invalid})).status,400);
     const form=new FormData();form.append('file',new Blob(['Member,Time,Activity,Date\nExample Person,7:30:00,37%,2026-12-12\n']),'hubstaff.csv');
-    res=await fetch(base+'/api/upload',{method:'POST',headers,body:form});assert.equal(res.status,200);const result=await res.json();assert.equal(result.report.reportDate,'2026-12-12');assert.equal(rows[0].hours,7.5);assert.equal(employees.length,1);
+    assert.equal((await fetch(base+'/api/upload',{method:'POST',headers,body:form})).status,409);
+    res=await fetch(base+'/api/upload/preview',{method:'POST',headers,body:form});assert.equal(res.status,200);
+    const preview=await res.json();assert.equal(preview.days[0].date,'2026-12-12');assert.equal(employees.length,0);
+    form.append('token',preview.token);
+    res=await fetch(base+'/api/upload',{method:'POST',headers,body:form});assert.equal(res.status,200);const result=await res.json();assert.deepEqual(result.savedDates,['2026-12-12']);assert.equal(rows[0].hours,7.5);assert.equal(employees.length,1);assert.equal(employees[0].status,'pending');
+    assert.equal((await fetch(base+'/api/mail/send',{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify({date:'2026-12-12',kind:'activity',names:['Example Person']})})).status,400);
+    res=await fetch(base+'/api/mail/preview',{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify({date:'2026-12-12',kind:'activity',names:['Example Person']})});assert.equal(res.status,200);assert.equal((await res.json()).previews.length,0);
+    res=await fetch(base+'/api/upload',{method:'POST',headers,body:form});assert.equal(res.status,409);
+    // A verified employee can be reviewed, but stale approval tokens never send
+    // to changed recipients or bypass a later global pause.
+    employees[0].status='active';employees[0].email='person@example.com';
+    const post=async(path,body)=>fetch(base+path,{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const patch=async(path,body)=>fetch(base+path,{method:'PATCH',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const mailReq={date:'2026-12-12',kind:'activity',names:['Example Person']};
+    const reviewed=async()=>{let r=await post('/api/mail/preview',mailReq);assert.equal(r.status,200);const p=await r.json();assert.equal(p.previews.length,1);return p.previews[0].approval};
+    let approval=await reviewed();
+    employees[0].email='changed@example.com';
+    let delivery=await (await post('/api/mail/send',{date:mailReq.date,kind:mailReq.kind,approvals:[approval]})).json();
+    assert.equal(delivery.skipped.length,1);assert.equal(mailCalls.length,0);
+    approval=await reviewed();settings.emailsEnabled=false;
+    delivery=await (await post('/api/mail/send',{date:mailReq.date,kind:mailReq.kind,approvals:[approval]})).json();
+    assert.equal(delivery.skipped.length,1);assert.equal(mailCalls.length,0);
+    settings.emailsEnabled=true;approval=await reviewed();
+    delivery=await (await post('/api/mail/send',{date:mailReq.date,kind:mailReq.kind,approvals:[approval]})).json();
+    assert.equal(delivery.sent.length,1);assert.equal(mailCalls.length,1);assert.equal(mailCalls[0].to,'changed@example.com');assert.equal(report.rows[0].activityMailSent,true);
+    assert.equal(report.rows[0].mailEvents[0].messageId,'mock-smtp-message-id');
+    delivery=await (await post('/api/mail/send',{date:mailReq.date,kind:mailReq.kind,approvals:[approval]})).json();
+    assert.equal(delivery.skipped.length,1);assert.equal(mailCalls.length,1);
+    // Approved corrections preserve sent records and withheld rows, with a prior revision.
+    const correction=new FormData();correction.append('file',new Blob(['Member,Time,Activity,Date\nAnother Person,8:00:00,45%,2026-12-12\n']),'corrected.csv');
+    res=await fetch(base+'/api/upload/preview',{method:'POST',headers,body:correction});assert.equal(res.status,200);const review=await res.json();assert.deepEqual(review.days[0].retained,['Example Person']);correction.append('token',review.token);
+    res=await fetch(base+'/api/upload',{method:'POST',headers,body:correction});assert.equal(res.status,200);assert.equal((await res.json()).results[0].status,'merged');
+    assert.equal(report.rows.length,2);assert.equal(report.rows.find(r=>r.name==='Example Person').activityMailSent,true);assert.equal(revisions.length,1);
+    res=await patch('/api/hr/reminder',{date:'2026-12-12',name:'Example Person',kind:'activity',action:'followup',status:'responded',note:'Synthetic response'});
+    assert.equal(res.status,200);assert.equal(report.rows.find(r=>r.name==='Example Person').followups.activity.status,'responded');
+    res=await fetch(base+'/api/report/2026-12-12',{method:'DELETE',headers});assert.equal(res.status,200);assert.ok(report.archivedAt);assert.equal(report.rows.length,2);
+    assert.equal((await post('/api/mail/preview',mailReq)).status,200);
+    res=await post('/api/report/2026-12-12/restore',{});assert.equal(res.status,200);assert.equal(report.archivedAt,null);
+    assert.ok(auditEvents.some(e=>e.action==='report.archive'));assert.ok(auditEvents.some(e=>e.action==='reminder.followup'));
     const tooBig=new FormData();tooBig.append('file',new Blob([Buffer.alloc(4*1024*1024+1)]),'large.csv');
     assert.equal((await fetch(base+'/api/upload',{method:'POST',headers,body:tooBig})).status,413);
     res=await fetch(base+'/api/auth/logout',{method:'POST',headers});assert.equal(res.status,200);assert.match(res.headers.get('set-cookie'),/Max-Age=0/);

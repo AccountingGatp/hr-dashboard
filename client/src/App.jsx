@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState, useId } from 'react';
 
 /* ------------------------------------------------------------------ */
 /* tiny api helper                                                     */
@@ -46,336 +46,6 @@ const fmtDate = (iso) => {
 const fmtWhen = (v) => (v ? new Date(v).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' }) : '');
 const firstName = (n) => String(n || '').trim().split(/\s+/)[0];
 
-/* ------------------------------------------------------------------ */
-/* app                                                                 */
-/* ------------------------------------------------------------------ */
-export default function App() {
-  const [status, setStatus] = useState(null);
-  const [dash, setDash] = useState(null);
-  const [employees, setEmployees] = useState([]);
-  const [tab, setTab] = useState('day');
-  const [viewDate, setViewDate] = useState('');
-  const [toast, setToast] = useState(null);
-  const [busy, setBusy] = useState('');
-  const [confirm, setConfirm] = useState(null);
-  const [highlight, setHighlight] = useState('');
-  const [expired, setExpired] = useState(false);
-
-  const say = useCallback((message, kind = 'good') => {
-    setToast({ message, kind });
-    window.clearTimeout(say._t);
-    say._t = window.setTimeout(() => setToast(null), 5200);
-  }, []);
-
-  const loadAll = useCallback(async () => {
-    try {
-      const s = await api('/api/status');
-      setStatus(s);
-      if (s.db.connected && s.user) {
-        const [d, e] = await Promise.all([api('/api/dashboard'), api('/api/employees')]);
-        setDash(d);
-        setViewDate(d.report ? d.report.reportDate : '');
-        setEmployees(e.employees);
-      }
-    } catch (err) {
-      setStatus((previous) => previous || { user: null, db: { connected: false } });
-      say(err.message, 'bad');
-    }
-  }, [say]);
-
-  // Load a different stored day into the report view.
-  const loadDate = useCallback(
-    async (date, goToTab) => {
-      try {
-        const d = await api(`/api/dashboard${date ? `?date=${date}` : ''}`);
-        setDash(d);
-        setViewDate(d.report ? d.report.reportDate : '');
-        if (goToTab) setTab(goToTab);
-      } catch (err) {
-        say(err.message, 'bad');
-      }
-    },
-    [say]
-  );
-
-  async function signOut() {
-    setExpired(false);
-    await api('/api/auth/logout', { method: 'POST' }).catch(() => {});
-    setDash(null);
-    setEmployees([]);
-    setTab('day');
-    loadAll();
-  }
-
-  useEffect(() => {
-    loadAll();
-  }, [loadAll]);
-
-  // Any 401 from any request drops straight back to the login screen.
-  useEffect(() => {
-    setSessionLostHandler(() => {
-      setExpired(true);
-      setStatus((prev) => (prev ? { ...prev, user: null } : prev));
-      setDash(null);
-      setEmployees([]);
-    });
-    return () => setSessionLostHandler(null);
-  }, []);
-
-  // Notices the 12 hours running out even while the screen sits idle.
-  useEffect(() => {
-    if (!status?.user) return undefined;
-    const timer = window.setInterval(() => {
-      api('/api/auth/me')
-        .then((r) => {
-          if (!r.user) {
-            setExpired(true);
-            setStatus((prev) => (prev ? { ...prev, user: null } : prev));
-          }
-        })
-        .catch(() => {});
-    }, 60000);
-    return () => window.clearInterval(timer);
-  }, [status?.user]);
-
-  const refreshEmployees = useCallback(async () => {
-    const [d, e] = await Promise.all([
-      api(`/api/dashboard${viewDate ? `?date=${viewDate}` : ''}`),
-      api('/api/employees'),
-    ]);
-    setDash(d);
-    setEmployees(e.employees);
-  }, [viewDate]);
-
-  /* ---------------- upload ---------------- */
-  async function handleUpload(file) {
-    if (!file || busy) return;
-    if (file.size > 4 * 1024 * 1024) { say('File exceeds 4 MiB. Split the Hubstaff export by date and try again.', 'bad'); return; }
-    setBusy('upload');
-    try {
-      const form = new FormData();
-      form.append('file', file);
-      const data = await api('/api/upload', { method: 'POST', body: form });
-      setDash(data);
-      const e = await api('/api/employees');
-      setEmployees(e.employees);
-      setTab('day');
-      setViewDate(data.report ? data.report.reportDate : '');
-      const added = data.addedMembers || [];
-      const dates = data.savedDates || [];
-      const many = dates.length > 1;
-      say(
-        (many
-          ? `Saved ${dates.length} days, ${fmtDate(dates[0])} to ${fmtDate(dates[dates.length - 1])}.`
-          : `Saved ${data.rows.length} members for ${fmtDate(data.report?.reportDate)}.`) +
-          (data.replacedDates?.length
-            ? ` ${data.replacedDates.length} date${data.replacedDates.length > 1 ? 's were' : ' was'} already stored and got replaced.`
-            : '') +
-          (added.length ? ` ${added.length} new name${added.length > 1 ? 's' : ''} added to the team list — add their email.` : '')
-      );
-    } catch (err) {
-      say(err.message, 'bad');
-    } finally {
-      setBusy('');
-    }
-  }
-
-  /* ---------------- send ---------------- */
-  /**
-   * Open the confirm screen for one mail type. `kind` is 'activity' or
-   * 'hours'; the two are always sent as separate batches. Passing `names`
-   * limits it to specific people and allows a re-send.
-   */
-  async function openSendConfirm(kind, names) {
-    setBusy(`preview-${kind}`);
-    try {
-      const q = new URLSearchParams();
-      if (viewDate) q.set('date', viewDate);
-      q.set('kind', kind);
-      if (names) {
-        q.set('names', names.join(','));
-        q.set('resend', '1');
-      }
-      const { previews, cc } = await api(`/api/mail/preview?${q.toString()}`);
-      if (!previews.length) {
-        say(`No ${kind === 'activity' ? 'efficiency' : 'hours'} mails to send right now.`, 'bad');
-        return;
-      }
-      setConfirm({ previews, cc, kind, names: names || null });
-    } catch (err) {
-      say(err.message, 'bad');
-    } finally {
-      setBusy('');
-    }
-  }
-
-  async function doSend() {
-    const { kind, names, previews } = confirm;
-    if (busy) return;
-    setBusy(`send-${kind}`);
-    let sent = 0, failed = 0, skipped = 0, firstError = '';
-    try {
-      // Every request only sends a few of the exact people HR reviewed. This
-      // keeps each Vercel invocation bounded and saves results as they arrive.
-      for (let i = 0; i < previews.length; i += 4) {
-        const chunk = previews.slice(i, i + 4);
-        const result = await api('/api/mail/send', {
-          method: 'POST',
-          body: { kind, names: chunk.map((p) => p.name), resend: Boolean(names && chunk.length === 1 && chunk[0].sent),
-            expectedSentAt: chunk.length === 1 ? chunk[0].sentAt : null, date: viewDate },
-        });
-        setDash(result.dashboard);
-        sent += result.sent.length;
-        failed += result.failed.length;
-        skipped += chunk.length - result.sent.length - result.failed.length;
-        firstError ||= result.failed[0]?.error || result.skipped?.[0]?.error || '';
-      }
-      setConfirm(null);
-      const label = kind === 'activity' ? 'efficiency' : 'hours';
-      say(`Sent ${sent} ${label} mail(s).${failed ? ` ${failed} failed.` : ''}${skipped ? ` ${skipped} skipped.` : ''}${firstError ? ' ' + firstError : ''}`, failed || skipped ? 'bad' : 'good');
-    } catch (err) {
-      setConfirm(null);
-      await refreshEmployees().catch(() => {});
-      say(`Sent ${sent} before the interruption. Refresh and review the remaining status before retrying. ${err.message}`, 'bad');
-    } finally {
-      setBusy('');
-    }
-  }
-
-  /* ---------------- employees ---------------- */
-  async function patchEmployee(id, patch) {
-    await api(`/api/employees/${id}`, { method: 'PATCH', body: patch });
-    await refreshEmployees();
-  }
-
-  const rows = dash?.rows || [];
-  const flagged = useMemo(() => rows.filter((r) => r.flagged), [rows]);
-
-  if (!status) {
-    return (
-      <div className="shell">
-        <p className="eyebrow">Starting up</p>
-        <h1 style={{ fontFamily: 'var(--display)' }}>Connecting…</h1>
-      </div>
-    );
-  }
-
-  if (!status.user) {
-    return (
-      <LoginScreen
-        expired={expired}
-        onSignedIn={async () => {
-          setExpired(false);
-          await loadAll();
-        }}
-      />
-    );
-  }
-
-  return (
-    <div className="shell">
-      <header className="masthead">
-        <div>
-          <p className="eyebrow">Aetius · HR · Hubstaff</p>
-          <h1>Daily efficiency review</h1>
-        </div>
-        <div className="status-stack">
-          <span className="status-line">
-            <i className={`dot ${status.db.connected ? 'on' : 'off'}`} />
-            {status.db.connected ? 'Database connected' : 'Database not connected'}
-          </span>
-          <span className="status-line">
-            <i className={`dot ${status.smtp.configured ? 'on' : 'off'}`} />
-            {status.smtp.configured ? `Sending as ${status.mailFrom}` : 'Email not set up'}
-          </span>
-          <span className="status-line">
-            Signed in as {status.user}
-            <button className="linkish" onClick={signOut}>
-              Sign out
-            </button>
-          </span>
-        </div>
-      </header>
-
-      <SetupBanner status={status} onRetry={loadAll} />
-
-      {status.db.connected && (
-        <>
-          <nav className="tabs" role="tablist">
-            <button className="tab" role="tab" aria-selected={tab === 'day'} onClick={() => setTab('day')}>
-              One day
-              {flagged.length > 0 && <span className="count">{flagged.length} flagged</span>}
-            </button>
-            <button className="tab" role="tab" aria-selected={tab === 'history'} onClick={() => setTab('history')}>
-              History
-              {dash?.availableDates?.length > 0 && <span className="count">{dash.availableDates.length} days</span>}
-            </button>
-            <button className="tab" role="tab" aria-selected={tab === 'team'} onClick={() => setTab('team')}>
-              Team list<span className="count">{employees.length}</span>
-            </button>
-            <button className="tab" role="tab" aria-selected={tab === 'rules'} onClick={() => setTab('rules')}>
-              Rules &amp; email
-            </button>
-          </nav>
-
-          {tab === 'day' && (
-            <DayTab
-              dash={dash}
-              busy={busy}
-              viewDate={viewDate}
-              onPickDate={(d) => loadDate(d)}
-              highlight={highlight}
-              setHighlight={setHighlight}
-              onUpload={handleUpload}
-              onSendKind={(kind) => openSendConfirm(kind, null)}
-              onSendOne={(name, kind) => openSendConfirm(kind, [name])}
-              onEmailChange={patchEmployee}
-              onToggleExclude={patchEmployee}
-              onClear={async () => {
-                if (!dash?.report) return;
-                if (!window.confirm(`Delete the stored data for ${fmtDate(dash.report.reportDate)}? Hubstaff keeps the original.`)) return;
-                const d = await api(`/api/report/${dash.report.reportDate}`, { method: 'DELETE' });
-                setDash(d);
-                setViewDate(d.report ? d.report.reportDate : '');
-                say('That day was deleted.');
-              }}
-            />
-          )}
-
-          {tab === 'history' && (
-            <HistoryTab
-              say={say}
-              members={employees}
-              onOpenDay={(date) => loadDate(date, 'day')}
-            />
-          )}
-
-          {tab === 'team' && (
-            <TeamTab employees={employees} onRefresh={refreshEmployees} say={say} onPatch={patchEmployee} />
-          )}
-
-          {tab === 'rules' && <RulesTab dash={dash} status={status} say={say} onSaved={(d) => setDash(d)} />}
-        </>
-      )}
-
-      {confirm && (
-        <ConfirmSend
-          confirm={confirm}
-          busy={busy === 'send'}
-          onClose={() => setConfirm(null)}
-          onSend={doSend}
-        />
-      )}
-
-      {toast && <div className={`toast ${toast.kind}`}>{toast.message}</div>}
-    </div>
-  );
-}
-
-
-/* ------------------------------------------------------------------ */
-/* login                                                               */
-/* ------------------------------------------------------------------ */
 function LoginScreen({ expired, onSignedIn }) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -455,1067 +125,7 @@ function LoginScreen({ expired, onSignedIn }) {
   );
 }
 
-/* ------------------------------------------------------------------ */
-/* history tab                                                         */
-/* ------------------------------------------------------------------ */
-function HistoryTab({ say, members, onOpenDay }) {
-  const [history, setHistory] = useState(null);
-  const [person, setPerson] = useState('');
-  const [trend, setTrend] = useState(null);
-  const [loadingTrend, setLoadingTrend] = useState(false);
 
-  useEffect(() => {
-    api('/api/history?limit=120')
-      .then(setHistory)
-      .catch((err) => say(err.message, 'bad'));
-  }, [say]);
-
-  useEffect(() => {
-    if (!person) {
-      setTrend(null);
-      return;
-    }
-    setLoadingTrend(true);
-    api(`/api/member/${encodeURIComponent(person)}/history`)
-      .then(setTrend)
-      .catch((err) => say(err.message, 'bad'))
-      .finally(() => setLoadingTrend(false));
-  }, [person, say]);
-
-  if (!history) {
-    return (
-      <div className="card empty">
-        <h3>Loading history…</h3>
-      </div>
-    );
-  }
-
-  const days = history.days;
-  const th = history.thresholds;
-
-  if (!days.length) {
-    return (
-      <div className="card empty">
-        <h3>Nothing stored yet</h3>
-        <p>Upload a Hubstaff report on the “One day” tab. Every day you upload is kept here.</p>
-      </div>
-    );
-  }
-
-  const oldest = days[days.length - 1].reportDate;
-  const newest = days[0].reportDate;
-  const totalFlagged = days.reduce((s, d) => s + d.flagged, 0);
-  const totalEmails = days.reduce((s, d) => s + d.emailed, 0);
-  const teamAvgActivity = round1(days.reduce((s, d) => s + d.avgActivity, 0) / days.length);
-
-  return (
-    <>
-      <div className="tiles">
-        <div className="tile">
-          <div className="n">{days.length}</div>
-          <div className="k">Days stored</div>
-        </div>
-        <div className="tile">
-          <div className="n">{teamAvgActivity}%</div>
-          <div className="k">Average activity</div>
-        </div>
-        <div className="tile flag">
-          <div className="n">{totalFlagged}</div>
-          <div className="k">Times below standard</div>
-        </div>
-        <div className="tile">
-          <div className="n">{totalEmails}</div>
-          <div className="k">Emails sent</div>
-        </div>
-      </div>
-
-      <div className="card">
-        <h2>Team average activity by day</h2>
-        <p className="hint">
-          {fmtDate(oldest)} to {fmtDate(newest)}. The dashed line is the {th.activityThreshold}% standard. People marked
-          “never email” are left out of these averages.
-        </p>
-        <TrendChart
-          points={[...days].reverse().map((d) => ({ label: d.reportDate, value: d.avgActivity, flagged: d.avgActivity < th.activityThreshold }))}
-          threshold={th.activityThreshold}
-          unit="%"
-          onPick={onOpenDay}
-        />
-      </div>
-
-      <div className="card">
-        <h2>Every stored day</h2>
-        <p className="hint">Click a date to open that day and send or re-send emails for it.</p>
-        <div className="table-scroll">
-          <table>
-            <thead>
-              <tr>
-                <th>Date</th>
-                <th>Members</th>
-                <th>Below standard</th>
-                <th>Emails sent</th>
-                <th>Avg activity</th>
-                <th>Avg hours</th>
-                <th>Total hours</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {days.map((d) => (
-                <tr key={d.reportDate}>
-                  <td data-label="Date" className="who">
-                    {fmtDate(d.reportDate)}
-                  </td>
-                  <td data-label="Members" className="num">
-                    {d.members}
-                  </td>
-                  <td data-label="Below standard" className={`num ${d.flagged ? 'low' : ''}`}>
-                    {d.flagged}
-                  </td>
-                  <td data-label="Emails sent" className="num">
-                    {d.emailed}
-                  </td>
-                  <td data-label="Avg activity" className={`num ${d.avgActivity < th.activityThreshold ? 'low' : ''}`}>
-                    {d.avgActivity}%
-                  </td>
-                  <td data-label="Avg hours" className={`num ${d.avgHours < th.hoursThreshold ? 'low' : ''}`}>
-                    {d.avgHours}
-                  </td>
-                  <td data-label="Total hours" className="num">
-                    {d.totalHours}
-                  </td>
-                  <td data-label="">
-                    <button className="btn ghost tiny" onClick={() => onOpenDay(d.reportDate)}>
-                      Open
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      <div className="card">
-        <h2>One person over time</h2>
-        <p className="hint">Pick a name to see their activity and hours across every stored day.</p>
-        <select className="picker" value={person} onChange={(e) => setPerson(e.target.value)}>
-          <option value="">Choose a member…</option>
-          {members.map((m) => (
-            <option key={m._id} value={m.name}>
-              {m.name}
-            </option>
-          ))}
-        </select>
-
-        {loadingTrend && <p className="hint" style={{ marginTop: 16 }}>Loading…</p>}
-
-        {trend && !loadingTrend && (
-          trend.points.length ? (
-            <>
-              <div className="tiles" style={{ marginTop: 18 }}>
-                <div className="tile">
-                  <div className="n">{trend.totals.days}</div>
-                  <div className="k">Days recorded</div>
-                </div>
-                <div className="tile">
-                  <div className="n">{trend.totals.avgActivity}%</div>
-                  <div className="k">Avg activity</div>
-                </div>
-                <div className="tile">
-                  <div className="n">{trend.totals.avgHours}</div>
-                  <div className="k">Avg hours</div>
-                </div>
-                <div className="tile flag">
-                  <div className="n">{trend.totals.daysFlagged}</div>
-                  <div className="k">Days below standard</div>
-                </div>
-                <div className="tile">
-                  <div className="n">{trend.totals.emails}</div>
-                  <div className="k">Emails received</div>
-                </div>
-              </div>
-
-              <h3 className="mini-head">Activity</h3>
-              <TrendChart
-                points={trend.points.map((p) => ({ label: p.reportDate, value: p.activity, flagged: p.activity < trend.thresholds.activityThreshold }))}
-                threshold={trend.thresholds.activityThreshold}
-                unit="%"
-                onPick={onOpenDay}
-              />
-
-              <h3 className="mini-head">Hours worked</h3>
-              <TrendChart
-                points={trend.points.map((p) => ({ label: p.reportDate, value: p.hours, flagged: p.hours < trend.thresholds.hoursThreshold, text: p.timeText }))}
-                threshold={trend.thresholds.hoursThreshold}
-                unit="h"
-                onPick={onOpenDay}
-              />
-            </>
-          ) : (
-            <p className="hint" style={{ marginTop: 16 }}>
-              No stored day includes {trend.name}. Either they had no time that day, or Hubstaff spells the name
-              differently.
-            </p>
-          )
-        )}
-      </div>
-    </>
-  );
-}
-
-/**
- * Small line chart for a value over time. The y-axis is zoomed to the data
- * plus the threshold, with both ends labelled, because day-to-day movement in
- * a team average is only a point or two and would be invisible from zero.
- */
-function TrendChart({ points, threshold, unit, onPick }) {
-  if (!points.length) return null;
-
-  const W = 720;
-  const H = 168;
-  const padL = 46;
-  const padR = 14;
-  const padT = 16;
-  const padB = 28;
-
-  const values = points.map((p) => p.value);
-  const rawLo = Math.min(threshold, ...values);
-  const rawHi = Math.max(threshold, ...values);
-  const pad = Math.max((rawHi - rawLo) * 0.18, rawHi * 0.04, 0.6);
-  const lo = Math.max(0, round2(rawLo - pad));
-  const hi = round2(rawHi + pad);
-
-  const x = (i) => (points.length === 1 ? (padL + W - padR) / 2 : padL + (i * (W - padL - padR)) / (points.length - 1));
-  const y = (v) => padT + (1 - (v - lo) / (hi - lo || 1)) * (H - padT - padB);
-
-  const line = points.map((p, i) => `${i === 0 ? 'M' : 'L'}${x(i).toFixed(1)},${y(p.value).toFixed(1)}`).join(' ');
-  const area = `${line} L${x(points.length - 1).toFixed(1)},${(H - padB).toFixed(1)} L${x(0).toFixed(1)},${(H - padB).toFixed(1)} Z`;
-
-  // Only a few x labels, otherwise they collide.
-  const labelAt = new Set([0, Math.floor((points.length - 1) / 2), points.length - 1]);
-
-  return (
-    <div className="chart">
-      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Trend from ${points[0].label} to ${points[points.length - 1].label}`}>
-        {/* y axis ends */}
-        <text className="ax" x={padL - 8} y={y(hi) + 4} textAnchor="end">{fmtNum(hi)}{unit}</text>
-        <text className="ax" x={padL - 8} y={y(lo) + 4} textAnchor="end">{fmtNum(lo)}{unit}</text>
-        <line className="axis" x1={padL} y1={padT} x2={padL} y2={H - padB} />
-        <line className="axis" x1={padL} y1={H - padB} x2={W - padR} y2={H - padB} />
-
-        {/* the standard */}
-        <line className="limit" x1={padL} y1={y(threshold)} x2={W - padR} y2={y(threshold)} />
-        <text className="limit-label" x={padL + 6} y={y(threshold) - 6} textAnchor="start">
-          {threshold}{unit} standard
-        </text>
-
-        <path className="area" d={area} />
-        <path className="line" d={line} />
-
-        {points.map((p, i) => (
-          <g key={p.label}>
-            <circle
-              className={`dot ${p.flagged ? 'low' : ''}`}
-              cx={x(i)}
-              cy={y(p.value)}
-              r={points.length > 40 ? 2.5 : 4}
-              onClick={() => onPick && onPick(p.label)}
-            >
-              <title>{`${fmtDate(p.label)} — ${p.text || fmtNum(p.value) + unit}`}</title>
-            </circle>
-            {labelAt.has(i) && (
-              <text className="ax" x={x(i)} y={H - 9} textAnchor={i === 0 ? 'start' : i === points.length - 1 ? 'end' : 'middle'}>
-                {shortDate(p.label)}
-              </text>
-            )}
-          </g>
-        ))}
-      </svg>
-    </div>
-  );
-}
-
-function shortDate(iso) {
-  const d = new Date(`${iso}T00:00:00`);
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' });
-}
-
-function fmtNum(n) {
-  return Math.round(n * 10) / 10;
-}
-
-function round2(n) {
-  return Math.round(n * 100) / 100;
-}
-
-function round1(n) {
-  return Math.round(n * 10) / 10;
-}
-
-/* ------------------------------------------------------------------ */
-/* setup banner                                                        */
-/* ------------------------------------------------------------------ */
-function SetupBanner({ status, onRetry }) {
-  if (status.ok) return null;
-  return (
-    <div className={`banner ${status.db.connected ? 'warn' : 'bad'}`}>
-      <strong>Setup needed.</strong>{' '}
-      {status.missingEnv.length > 0 && (
-        <>
-          These server environment variables are missing:{' '}
-          {status.missingEnv.map((k) => (
-            <code key={k} style={{ marginRight: 5 }}>
-              {k}
-            </code>
-          ))}
-          .{' '}
-        </>
-      )}
-      {!status.db.connected && status.db.error && <>Database says: {status.db.error}. </>}
-      Ask IT to update the Vercel environment settings and redeploy, then{' '}
-      <button className="btn tiny ghost" onClick={onRetry} style={{ verticalAlign: 'baseline' }}>
-        check again
-      </button>
-      .
-    </div>
-  );
-}
-
-/* ------------------------------------------------------------------ */
-/* day tab                                                             */
-/* ------------------------------------------------------------------ */
-function DayTab({ dash, busy, onUpload, onSendKind, onSendOne, onEmailChange, onToggleExclude, onClear, highlight, setHighlight, viewDate, onPickDate }) {
-  const [over, setOver] = useState(false);
-  const [onlyFlagged, setOnlyFlagged] = useState(true);
-  const fileRef = useRef(null);
-
-  const report = dash?.report;
-  const rows = dash?.rows || [];
-  const summary = dash?.summary || {};
-  const th = dash?.thresholds || { activityThreshold: 40, hoursThreshold: 8.5 };
-
-  const shown = rows.filter((r) => (onlyFlagged ? r.flagged : true));
-
-  return (
-    <>
-      <div className="card">
-        <span className="step-no">Step 1</span>
-        <h2>Load yesterday’s Hubstaff file</h2>
-        <p className="hint">
-          In Hubstaff, open Reports → Time &amp; activities, pick yesterday, group by member, then export. Drop that file
-          here. Each day is saved under its own date and kept in History; uploading the same date again replaces just
-          that day while retaining reminder history. Maximum file size: 4 MiB.
-        </p>
-        <div
-          className={`drop ${over ? 'over' : ''}`}
-          onDragOver={(e) => {
-            e.preventDefault();
-            setOver(true);
-          }}
-          onDragLeave={() => setOver(false)}
-          onDrop={(e) => {
-            e.preventDefault();
-            setOver(false);
-            onUpload(e.dataTransfer.files?.[0]);
-          }}
-        >
-          <button className="btn primary" onClick={() => fileRef.current?.click()} disabled={busy === 'upload'}>
-            {busy === 'upload' ? (
-              <>
-                <span className="spinner" />
-                Reading file…
-              </>
-            ) : (
-              'Choose Hubstaff file'
-            )}
-          </button>
-          <input
-            ref={fileRef}
-            type="file"
-            accept=".csv,.xlsx,.xls"
-            hidden
-            onChange={(e) => {
-              onUpload(e.target.files?.[0]);
-              e.target.value = '';
-            }}
-          />
-          <div className="file-name">
-            {report ? `${report.sourceFile} · saved as ${fmtDate(report.reportDate)}` : 'or drag the .csv / .xlsx file onto this box'}
-          </div>
-        </div>
-
-        {dash?.availableDates?.length > 1 && (
-          <div className="date-switch">
-            <label className="field" htmlFor="pick-date" style={{ marginBottom: 0 }}>
-              Showing
-            </label>
-            <select
-              id="pick-date"
-              className="picker"
-              value={viewDate || ''}
-              onChange={(e) => onPickDate(e.target.value)}
-            >
-              {dash.availableDates.map((d) => (
-                <option key={d} value={d}>
-                  {fmtDate(d)}
-                </option>
-              ))}
-            </select>
-            <span className="hint" style={{ margin: 0 }}>
-              {dash.availableDates.length} days stored
-            </span>
-          </div>
-        )}
-      </div>
-
-      {!report ? (
-        <div className="card empty">
-          <h3>No report loaded yet</h3>
-          <p>Once you load a file you’ll see who worked under {th.hoursThreshold} hours or below {th.activityThreshold}% activity.</p>
-        </div>
-      ) : (
-        <>
-          <div className="card">
-            <span className="step-no">Step 2 · {fmtDate(report.reportDate)}</span>
-            <h2>Activity for the day</h2>
-            <p className="hint">
-              Each bar is one person’s activity. The dashed line is the {th.activityThreshold}% standard — amber bars are
-              below it or short on hours. Tap a bar to find that person in the list.
-            </p>
-            <DayStrip rows={rows} th={th} onPick={setHighlight} />
-          </div>
-
-          <div className="tiles">
-            <div className="tile">
-              <div className="n">{summary.members}</div>
-              <div className="k">Members</div>
-            </div>
-            <div className="tile flag">
-              <div className="n">{summary.flagged}</div>
-              <div className="k">Below standard</div>
-            </div>
-            <div className="tile ok">
-              <div className="n">{summary.sendable}</div>
-              <div className="k">Ready to email</div>
-            </div>
-            <div className="tile">
-              <div className="n">{summary.missingEmail}</div>
-              <div className="k">Email missing</div>
-            </div>
-            <div className="tile">
-              <div className="n">{summary.excluded}</div>
-              <div className="k">No mail (skipped)</div>
-            </div>
-            <div className="tile">
-              <div className="n">{summary.partlyExcluded ?? 0}</div>
-              <div className="k">One mail only</div>
-            </div>
-            <div className="tile">
-              <div className="n">{summary.alreadySent}</div>
-              <div className="k">Already emailed</div>
-            </div>
-          </div>
-
-          <div className="card">
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
-              <div>
-                <span className="step-no">Step 3</span>
-                <h2 style={{ margin: 0 }}>Check the list</h2>
-              </div>
-              <div className="btn-row">
-                <label className="switch">
-                  <input type="checkbox" checked={onlyFlagged} onChange={(e) => setOnlyFlagged(e.target.checked)} />
-                  Show only people below standard
-                </label>
-                <button className="btn ghost tiny" onClick={onClear}>
-                  Delete this day
-                </button>
-              </div>
-            </div>
-
-            <div className="table-scroll">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Member</th>
-                    <th>Email address</th>
-                    <th>Hours worked</th>
-                    <th>Activity</th>
-                    <th>Status</th>
-                    <th>Skip efficiency mail</th>
-                    <th>Skip hours mail</th>
-                    <th />
-                  </tr>
-                </thead>
-                <tbody>
-                  {shown.map((r) => (
-                    <Row
-                      key={r.name}
-                      r={r}
-                      th={th}
-                      highlighted={highlight === r.name}
-                      onEmailChange={onEmailChange}
-                      onToggleExclude={onToggleExclude}
-                      onSendOne={onSendOne}
-                    />
-                  ))}
-                  {!shown.length && (
-                    <tr>
-                      <td colSpan={8} style={{ textAlign: 'center', color: 'var(--slate)', padding: 26 }}>
-                        Nobody is below standard for this day. Nothing to send.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          <div className="sendbar">
-            <div className="note">
-              {summary.activityPending + summary.hoursPending > 0 ? (
-                <>
-                  <strong>{summary.activityPending}</strong> efficiency ·{' '}
-                  <strong>{summary.hoursPending}</strong> hours mail
-                  {summary.activityPending + summary.hoursPending === 1 ? '' : 's'} ready. The two are sent
-                  separately — you’ll see every message first.
-                </>
-              ) : summary.missingEmail > 0 ? (
-                `${summary.missingEmail} flagged member${summary.missingEmail === 1 ? '' : 's'} still need an email address above.`
-              ) : (
-                'Nothing left to send for this day.'
-              )}
-            </div>
-            <div className="btn-row">
-              <button
-                className="btn primary big"
-                onClick={() => onSendKind('activity')}
-                disabled={busy !== '' || summary.activityPending <= 0}
-              >
-                {busy === 'preview-activity' || busy === 'send-activity' ? (
-                  <>
-                    <span className="spinner" />
-                    Working…
-                  </>
-                ) : (
-                  `Send ${summary.activityPending} efficiency mail${summary.activityPending === 1 ? '' : 's'}`
-                )}
-              </button>
-              <button
-                className="btn primary big"
-                onClick={() => onSendKind('hours')}
-                disabled={busy !== '' || summary.hoursPending <= 0}
-              >
-                {busy === 'preview-hours' || busy === 'send-hours' ? (
-                  <>
-                    <span className="spinner" />
-                    Working…
-                  </>
-                ) : (
-                  `Send ${summary.hoursPending} hours mail${summary.hoursPending === 1 ? '' : 's'}`
-                )}
-              </button>
-            </div>
-          </div>
-        </>
-      )}
-    </>
-  );
-}
-
-/* signature element: one bar per member, threshold drawn across */
-function DayStrip({ rows, th, onPick }) {
-  const max = Math.max(60, ...rows.map((r) => r.activity));
-  const linePct = (th.activityThreshold / max) * 100;
-  return (
-    <div className="strip-wrap">
-      <div className="strip">
-        <div className="track">
-          <div className="strip-line" style={{ bottom: `${linePct}%` }}>
-            <span>{th.activityThreshold}%</span>
-          </div>
-          {rows.map((r) => (
-            <button
-              key={r.name}
-              className={`bar ${r.suppressed || r.exclude ? 'muted' : r.flagged ? 'low' : ''}`}
-              style={{ height: `${Math.max((r.activity / max) * 100, 2)}%` }}
-              title={`${r.name} — ${r.activity}% activity, ${r.timeText} hrs${
-                r.suppressed || r.exclude ? ' (no email)' : ''
-              }`}
-              onClick={() => onPick(r.name)}
-            >
-              <span className="bar-label">{firstName(r.name).slice(0, 4)}</span>
-            </button>
-          ))}
-        </div>
-      </div>
-      <div className="legend">
-        <span>
-          <i style={{ background: 'var(--ok)' }} />
-          Meets standard
-        </span>
-        <span>
-          <i style={{ background: 'var(--flag)' }} />
-          Below {th.activityThreshold}% or under {th.hoursThreshold} hrs
-        </span>
-        <span>
-          <i style={{ background: 'var(--mute)' }} />
-          No email sent
-        </span>
-      </div>
-    </div>
-  );
-}
-
-function Row({ r, th, onEmailChange, onToggleExclude, onSendOne, highlighted }) {
-  const [email, setEmail] = useState(r.email || '');
-  const [saving, setSaving] = useState(false);
-  useEffect(() => setEmail(r.email || ''), [r.email]);
-
-  const hoursPct = Math.min((r.hours / 12) * 100, 100);
-  const hoursTick = (th.hoursThreshold / 12) * 100;
-  const actPct = Math.min(r.activity, 100);
-
-  async function saveEmail() {
-    if ((r.email || '') === email.trim() || !r.employeeId) return;
-    setSaving(true);
-    try {
-      await onEmailChange(r.employeeId, { email: email.trim() });
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  return (
-    <tr
-      className={`${r.exclude ? 'excluded' : ''} ${r.flagged ? 'flagged' : ''}`}
-      style={highlighted ? { outline: '2px solid var(--action)' } : undefined}
-    >
-      <td data-label="Member" className="who">
-        {r.name}
-      </td>
-      <td data-label="Email">
-        <input
-          className={`mail-in ${r.missingEmail ? 'missing' : ''}`}
-          type="email"
-          placeholder="name@company.com"
-          value={email}
-          onChange={(e) => setEmail(e.target.value)}
-          onBlur={saveEmail}
-          onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
-          disabled={saving || !r.employeeId}
-        />
-      </td>
-      <td data-label="Hours">
-        <div className={`num ${r.lowHours ? 'low' : ''}`}>{r.timeText}</div>
-        <div className="gauge">
-          <div className={`fill ${r.lowHours ? 'low' : ''}`} style={{ width: `${hoursPct}%` }} />
-          <div className="tick" style={{ left: `${hoursTick}%` }} />
-        </div>
-      </td>
-      <td data-label="Activity">
-        <div className={`num ${r.lowActivity ? 'low' : ''}`}>{r.activity}%</div>
-        <div className="gauge">
-          <div className={`fill ${r.lowActivity ? 'low' : ''}`} style={{ width: `${actPct}%` }} />
-          <div className="tick" style={{ left: `${th.activityThreshold}%` }} />
-        </div>
-      </td>
-      <td data-label="Status">
-        {r.lowHours && <span className="chip flag">Short hours</span>}
-        {r.lowActivity && <span className="chip flag">Low activity</span>}
-        {!r.flagged && <span className="chip ok">Meets standard</span>}
-        {r.exclude && <span className="chip grey">Never emailed</span>}
-        {!r.exclude && r.skippedActivity && <span className="chip grey">No efficiency mail</span>}
-        {!r.exclude && r.skippedHours && <span className="chip grey">No hours mail</span>}
-        {r.activityMailSent && <span className="chip sent">Efficiency mail sent {fmtWhen(r.activityMailSentAt)}</span>}
-        {r.hoursMailSent && <span className="chip sent">Hours mail sent {fmtWhen(r.hoursMailSentAt)}</span>}
-        {r.missingEmail && <span className="chip bad">Needs email</span>}
-        {r.activityMailError && <span className="chip bad" title={r.activityMailError}>Efficiency: {r.activityMailError.slice(0, 40)}</span>}
-        {r.hoursMailError && <span className="chip bad" title={r.hoursMailError}>Hours: {r.hoursMailError.slice(0, 40)}</span>}
-      </td>
-      <td data-label="Skip efficiency mail">
-        <label className="switch">
-          <input
-            type="checkbox"
-            checked={r.excludeActivity}
-            disabled={!r.employeeId || r.exclude}
-            title={r.exclude ? 'This person is never emailed at all.' : 'Never send the low-efficiency email'}
-            onChange={(e) => onToggleExclude(r.employeeId, { excludeActivity: e.target.checked })}
-          />
-        </label>
-      </td>
-      <td data-label="Skip hours mail">
-        <label className="switch">
-          <input
-            type="checkbox"
-            checked={r.excludeHours}
-            disabled={!r.employeeId || r.exclude}
-            title={r.exclude ? 'This person is never emailed at all.' : 'Never send the short-hours email'}
-            onChange={(e) => onToggleExclude(r.employeeId, { excludeHours: e.target.checked })}
-          />
-        </label>
-      </td>
-      <td data-label="">
-        {r.sendableActivity && (
-          <button
-            className="btn ghost tiny"
-            title="Send only the low-efficiency mail to this person"
-            onClick={() => onSendOne(r.name, 'activity')}
-          >
-            {r.activityMailSent ? 'Resend eff.' : 'Send eff.'}
-          </button>
-        )}
-        {r.sendableHours && (
-          <button
-            className="btn ghost tiny"
-            title="Send only the short-hours mail to this person"
-            onClick={() => onSendOne(r.name, 'hours')}
-          >
-            {r.hoursMailSent ? 'Resend hrs.' : 'Send hrs.'}
-          </button>
-        )}
-      </td>
-    </tr>
-  );
-}
-
-/* ------------------------------------------------------------------ */
-/* confirm modal                                                       */
-/* ------------------------------------------------------------------ */
-function ConfirmSend({ confirm, busy, onClose, onSend }) {
-  return (
-    <div className="veil" onClick={(e) => e.target === e.currentTarget && !busy && onClose()}>
-      <div className="modal" role="dialog" aria-modal="true">
-        <header>
-          <h3>
-            Send {confirm.previews.length} {confirm.kind === 'activity' ? 'efficiency' : 'hours'} mail
-            {confirm.previews.length === 1 ? '' : 's'}
-          </h3>
-          <p style={{ margin: '6px 0 0', fontSize: 13, color: 'var(--slate)' }}>
-            Review the reminder for each person{confirm.cc ? `, copied to ${confirm.cc}` : ''}. Only the{' '}
-            {confirm.kind === 'activity' ? 'low-efficiency' : 'short-hours'} mail goes out now — the other one is
-            sent separately from its own button.
-          </p>
-        </header>
-        <div className="body">
-          {confirm.previews.map((p) => (
-            <div className="mailcard" key={p.email + p.name}>
-              <div className="to">To: {p.email}</div>
-              <div className="subj">{p.subject}</div>
-              <pre>{p.text}</pre>
-            </div>
-          ))}
-        </div>
-        <footer>
-          <button className="btn ghost" onClick={onClose} disabled={busy}>
-            Cancel
-          </button>
-          <button className="btn primary" onClick={onSend} disabled={busy}>
-            {busy ? (
-              <>
-                <span className="spinner" />
-                Sending…
-              </>
-            ) : (
-              `Send now`
-            )}
-          </button>
-        </footer>
-      </div>
-    </div>
-  );
-}
-
-/* ------------------------------------------------------------------ */
-/* team tab                                                            */
-/* ------------------------------------------------------------------ */
-function TeamTab({ employees, onRefresh, say, onPatch }) {
-  const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
-  const [adding, setAdding] = useState(false);
-  const [q, setQ] = useState('');
-
-  async function add() {
-    if (!name.trim()) return say('Enter the member’s name exactly as it appears in Hubstaff.', 'bad');
-    setAdding(true);
-    try {
-      await api('/api/employees', { method: 'POST', body: { name: name.trim(), email: email.trim() } });
-      setName('');
-      setEmail('');
-      await onRefresh();
-      say('Member added.');
-    } catch (err) {
-      say(err.message, 'bad');
-    } finally {
-      setAdding(false);
-    }
-  }
-
-  async function remove(emp) {
-    if (!window.confirm(`Remove ${emp.name} from the team list?`)) return;
-    try {
-      await api(`/api/employees/${emp._id}`, { method: 'DELETE' });
-      await onRefresh();
-      say(`${emp.name} removed.`);
-    } catch (err) {
-      say(err.message, 'bad');
-    }
-  }
-
-  const list = employees.filter((e) => e.name.toLowerCase().includes(q.toLowerCase()));
-  const missing = employees.filter((e) => !e.email && !e.exclude).length;
-  const noEfficiency = employees.filter((e) => e.exclude || e.excludeActivity).length;
-  const noHours = employees.filter((e) => e.exclude || e.excludeHours).length;
-
-  return (
-    <>
-      <div className="card">
-        <h2>Add a member</h2>
-        <p className="hint">
-          Write the name exactly as Hubstaff spells it — that’s how the daily file is matched to an email address.
-        </p>
-        <div className="grid2">
-          <div>
-            <label className="field" htmlFor="new-name">
-              Name in Hubstaff
-            </label>
-            <input id="new-name" type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="Example Person" />
-          </div>
-          <div>
-            <label className="field" htmlFor="new-email">
-              Email address
-            </label>
-            <input id="new-email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="vibhuti@company.com" />
-          </div>
-        </div>
-        <div className="btn-row" style={{ marginTop: 14 }}>
-          <button className="btn primary" onClick={add} disabled={adding}>
-            {adding ? 'Adding…' : 'Add member'}
-          </button>
-        </div>
-      </div>
-
-      <div className="card">
-        <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
-          <div>
-            <h2 style={{ margin: 0 }}>Team list</h2>
-            <p className="hint" style={{ margin: '4px 0 0' }}>
-              {employees.length} members{missing ? ` · ${missing} without an email address` : ' · all have emails'}
-              {` · ${noEfficiency} skip the efficiency mail · ${noHours} skip the hours mail`}
-            </p>
-            <p className="hint" style={{ margin: '6px 0 0', maxWidth: 620 }}>
-              The two middle switches are separate. Turning off the efficiency mail for someone still lets the
-              short-hours mail reach them, and the other way round. <strong>Never email</strong> turns off both at
-              once. Changes save as soon as you tick the box.
-            </p>
-          </div>
-          <input type="text" placeholder="Search a name" value={q} onChange={(e) => setQ(e.target.value)} style={{ maxWidth: 220 }} />
-        </div>
-
-        <div className="table-scroll" style={{ marginTop: 14 }}>
-          <table>
-            <thead>
-              <tr>
-                <th>Name</th>
-                <th>Email address</th>
-                <th>No efficiency mail</th>
-                <th>No hours mail</th>
-                <th>Never email</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {list.map((emp) => (
-                <TeamRow key={emp._id} emp={emp} onPatch={onPatch} onRemove={() => remove(emp)} />
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </>
-  );
-}
-
-function TeamRow({ emp, onPatch, onRemove }) {
-  const [email, setEmail] = useState(emp.email || '');
-  const [name, setName] = useState(emp.name);
-  useEffect(() => setEmail(emp.email || ''), [emp.email]);
-  useEffect(() => setName(emp.name), [emp.name]);
-
-  return (
-    <tr className={emp.exclude ? 'excluded' : ''}>
-      <td data-label="Name">
-        <input
-          type="text"
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          onBlur={() => name.trim() && name !== emp.name && onPatch(emp._id, { name: name.trim() })}
-        />
-      </td>
-      <td data-label="Email">
-        <input
-          className={`mail-in ${!emp.email && !emp.exclude ? 'missing' : ''}`}
-          type="email"
-          value={email}
-          placeholder="name@company.com"
-          onChange={(e) => setEmail(e.target.value)}
-          onBlur={() => email.trim() !== (emp.email || '') && onPatch(emp._id, { email: email.trim() })}
-          onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
-        />
-      </td>
-      <td data-label="No efficiency mail">
-        <label className="switch">
-          <input
-            type="checkbox"
-            checked={Boolean(emp.excludeActivity)}
-            disabled={emp.exclude}
-            onChange={(e) => onPatch(emp._id, { excludeActivity: e.target.checked })}
-          />
-          {emp.exclude || emp.excludeActivity ? 'Never' : 'Sends'}
-        </label>
-      </td>
-      <td data-label="No hours mail">
-        <label className="switch">
-          <input
-            type="checkbox"
-            checked={Boolean(emp.excludeHours)}
-            disabled={emp.exclude}
-            onChange={(e) => onPatch(emp._id, { excludeHours: e.target.checked })}
-          />
-          {emp.exclude || emp.excludeHours ? 'Never' : 'Sends'}
-        </label>
-      </td>
-      <td data-label="Never email">
-        <label className="switch">
-          <input type="checkbox" checked={emp.exclude} onChange={(e) => onPatch(emp._id, { exclude: e.target.checked })} />
-          {emp.exclude ? 'Skipped' : 'Included'}
-        </label>
-      </td>
-      <td data-label="">
-        <button className="btn danger tiny" onClick={onRemove}>
-          Remove
-        </button>
-      </td>
-    </tr>
-  );
-}
-
-/* ------------------------------------------------------------------ */
-/* rules tab                                                           */
-/* ------------------------------------------------------------------ */
-function RulesTab({ dash, status, say, onSaved }) {
-  const th = dash?.thresholds || {};
-  const [activity, setActivity] = useState(th.activityThreshold ?? 40);
-  const [hours, setHours] = useState(th.hoursThreshold ?? 8.5);
-  const [cc, setCc] = useState(th.ccEmails ?? '');
-  const [testTo, setTestTo] = useState(status.mailFrom || '');
-  const [check, setCheck] = useState(null);
-  const [saving, setSaving] = useState(false);
-
-  async function save() {
-    setSaving(true);
-    try {
-      const d = await api('/api/settings', {
-        method: 'PATCH',
-        body: { activityThreshold: Number(activity), hoursThreshold: Number(hours), ccEmails: cc },
-      });
-      onSaved(d);
-      say('Rules saved.');
-    } catch (err) {
-      say(err.message, 'bad');
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  async function runCheck() {
-    setCheck('checking');
-    try {
-      const r = await api('/api/mail/check');
-      setCheck(r.ok ? 'ok' : r.error);
-    } catch (err) {
-      setCheck(err.message);
-    }
-  }
-
-  async function sendTest() {
-    try {
-      await api('/api/mail/test', { method: 'POST', body: { to: testTo } });
-      say(`Test email sent to ${testTo}.`);
-    } catch (err) {
-      say(err.message, 'bad');
-    }
-  }
-
-  return (
-    <>
-      <div className="card">
-        <h2>When should someone get an email?</h2>
-        <p className="hint">An email goes out if either rule is broken. Changing these updates the list straight away.</p>
-        <div className="grid2">
-          <div className="field-block">
-            <label className="field" htmlFor="th-act">
-              Minimum activity (%)
-            </label>
-            <input id="th-act" type="number" min="0" max="100" value={activity} onChange={(e) => setActivity(e.target.value)} />
-          </div>
-          <div className="field-block">
-            <label className="field" htmlFor="th-hrs">
-              Minimum hours per day
-            </label>
-            <input id="th-hrs" type="number" min="0" max="24" step="0.25" value={hours} onChange={(e) => setHours(e.target.value)} />
-          </div>
-          <div className="field-block">
-            <label className="field" htmlFor="cc">
-              Always copy these addresses (optional)
-            </label>
-            <input id="cc" type="text" value={cc} onChange={(e) => setCc(e.target.value)} placeholder="hr@company.com, manager@company.com" />
-          </div>
-        </div>
-        <div className="btn-row">
-          <button className="btn primary" onClick={save} disabled={saving}>
-            {saving ? 'Saving…' : 'Save rules'}
-          </button>
-        </div>
-      </div>
-
-      <div className="card">
-        <h2>Email account</h2>
-        <p className="hint">
-          Messages are sent from {status.mailFrom || 'the configured mail address'} through {status.smtp.host || 'your SMTP host'}.
-        </p>
-        <div className="btn-row" style={{ marginBottom: 14 }}>
-          <button className="btn ghost" onClick={runCheck}>
-            {check === 'checking' ? 'Checking…' : 'Check the connection'}
-          </button>
-          {check && check !== 'checking' && (
-            <span className={`chip ${check === 'ok' ? 'ok' : 'bad'}`}>{check === 'ok' ? 'Connection works' : check}</span>
-          )}
-        </div>
-        <div className="grid2">
-          <div>
-            <label className="field" htmlFor="test-to">
-              Send a sample email to
-            </label>
-            <input id="test-to" type="email" value={testTo} onChange={(e) => setTestTo(e.target.value)} />
-          </div>
-          <div style={{ display: 'flex', alignItems: 'flex-end' }}>
-            <button className="btn" onClick={sendTest}>
-              Send sample
-            </button>
-          </div>
-        </div>
-      </div>
-
-      <TemplateEditor say={say} thresholds={th} />
-    </>
-  );
-}
-
-/* ------------------------------------------------------------------ */
-/* email template editor                                              */
-/* ------------------------------------------------------------------ */
 const TEMPLATE_KINDS = [
   { kind: 'activity', label: 'Low efficiency', hint: 'Sent when activity is below the standard.' },
   { kind: 'hours', label: 'Short hours', hint: 'Sent when hours are below the standard.' },
@@ -1608,8 +218,7 @@ function TemplateEditor({ say, thresholds }) {
     <div className="card">
       <h2>What the emails say</h2>
       <p className="hint">
-        Three versions are used, picked automatically from what the person missed. Edit the wording here — it is saved
-        for everyone and used the next time you send.
+        Two separate reminder templates are used. Edits apply to future email previews.
       </p>
 
       <div className="seg">
@@ -1658,10 +267,289 @@ function TemplateEditor({ say, thresholds }) {
 
       <h3 className="mini-head">Preview — how it reaches the person</h3>
       <div className="mailcard">
-        <div className="to">To: vibhuti@gatpsolutions.com</div>
+        <div className="to">To: employee@example.com</div>
         <div className="subj">{preview(subject)}</div>
         <pre>{preview(body)}</pre>
       </div>
     </div>
   );
+}
+
+
+const today=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+const shift=(date,n)=>{const d=new Date(date+'T00:00:00Z');d.setUTCDate(d.getUTCDate()+n);return d.toISOString().slice(0,10)};
+const num=v=>v==null?'—':Number(v).toLocaleString('en-IN',{maximumFractionDigits:2});
+const hrs=v=>v==null?'—':Math.floor(Math.round(v*60)/60)+':'+String(Math.round(v*60)%60).padStart(2,'0');
+const qs=obj=>new URLSearchParams(Object.entries(obj).filter(([,v])=>v!==''&&v!=null)).toString();
+const pages=[['dashboard','Dashboard','▦'],['import','Import reports','⇧'],['employees','Employees','♟'],['calendar','Leave & holidays','▣'],['email','Email centre','✉'],['reports','Reports & history','▤'],['followups','Follow-ups','✓'],['settings','Settings','⚙'],['audit','Audit log','◷']];
+const kindLabel=k=>k==='activity'?'Efficiency':'Short hours';
+const emailState=(r,k)=>r[k+'State'];
+function Chip({value}){const color=['Active','Sent','Ready','Meets standard','Resolved','Response received','Finalized','Saved'].includes(value)?'ok':['Failed','Below standard','Inactive','Verification required'].includes(value)?'bad':['Missing data','Pending verification','Pending','Paused','Awaiting response','Review data','Missing email','Draft','Overdue'].includes(value)?'flag':'neutral';return <span className={'hr-chip '+color}>{value||'—'}</span>}
+function Button({children,variant='secondary',...props}){return <button className={'hr-button '+variant} {...props}>{children}</button>}
+function Field({label,children}){const id=useId();return <div className="hr-field"><label htmlFor={id}>{label}</label>{React.cloneElement(children,{id})}</div>}
+function Check({checked,onChange,children,disabled}){return <label className="hr-check"><input type="checkbox" checked={!!checked} disabled={disabled} onChange={e=>onChange(e.target.checked)}/><span>{children}</span></label>}
+function Panel({title,description,actions,children,className=''}){return <section className={'hr-panel '+className}>{(title||actions)&&<div className="hr-panel-heading"><div>{title&&<h2>{title}</h2>}{description&&<p>{description}</p>}</div><div className="hr-actions">{actions}</div></div>}{children}</section>}
+function Empty({text='No matching records.'}){return <div className="hr-empty">{text}</div>}
+function Table({headers,children,empty}){return <div className="hr-table-wrap"><table className="hr-table"><thead><tr>{headers.map((h,i)=><th key={i}>{h}</th>)}</tr></thead><tbody>{children}{empty&&<tr><td colSpan={headers.length}><Empty text={empty}/></td></tr>}</tbody></table></div>}
+function Dialog({title,children,onClose,footer,busy=false}){const ref=useRef(null);useEffect(()=>{const old=document.activeElement;ref.current?.focus();const fn=e=>{if(e.key==='Escape'&&!busy)onClose();if(e.key==='Tab'){const els=[...ref.current.querySelectorAll('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),a[href]')].filter(x=>x.offsetParent!==null);if(els.length&&e.shiftKey&&(document.activeElement===els[0]||document.activeElement===ref.current)){e.preventDefault();els.at(-1).focus()}else if(els.length&&!e.shiftKey&&document.activeElement===els.at(-1)){e.preventDefault();els[0].focus()}}};document.addEventListener('keydown',fn);return()=>{document.removeEventListener('keydown',fn);old?.focus?.();};},[busy]);return <div className="hr-overlay"><section className="hr-dialog" ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-label={title}><header><h2>{title}</h2><Button aria-label="Close dialog" disabled={busy} onClick={onClose}>×</Button></header><div className="hr-dialog-body">{children}</div>{footer&&<footer>{footer}</footer>}</section></div>}
+function useTask(say){const [busy,setBusy]=useState(false),lock=useRef(false);const run=async(fn)=>{if(lock.current)return;lock.current=true;setBusy(true);try{return await fn();}catch(err){say(err.message,'bad');}finally{lock.current=false;setBusy(false)}};return [busy,run]}
+function useRemote(url,say){const [data,setData]=useState(null),[loading,setLoading]=useState(true);const [revision,setRevision]=useState(0);useEffect(()=>{let cancelled=false;setLoading(true);api(url).then(v=>{if(!cancelled){setData(v);setLoading(false)}}).catch(e=>{if(!cancelled){say(e.message,'bad');setLoading(false)}});return()=>{cancelled=true}},[url,revision]);return {data,loading,reload:()=>setRevision(v=>v+1)}}
+function rowStatus(r){return r.exception||(r.missing?'Missing data':r.dataIssues?.length?'Review data':r.flagged?'Below standard':'Meets standard')}
+function FilterBar({filters,onChange,employees,includeStatus=true}){
+  const distinct=key=>[...new Set(employees.map(e=>e[key]).filter(Boolean))].sort();
+  return <div className="hr-filters">
+    <Field label="Search"><input value={filters.search||''} placeholder="Name or email" onChange={e=>onChange({...filters,search:e.target.value})}/></Field>
+    {['department','manager','teamLead'].map((k,i)=><Field key={k} label={['Department','Manager','Team lead'][i]}><select value={filters[k]||''} onChange={e=>onChange({...filters,[k]:e.target.value})}><option value="">All</option>{distinct(k).map(v=><option key={v}>{v}</option>)}</select></Field>)}
+    {includeStatus&&<Field label="Review status"><select value={filters.status||''} onChange={e=>onChange({...filters,status:e.target.value})}><option value="">All</option><option value="flagged">Below standard</option><option value="missing">Missing / invalid data</option><option value="exception">Exceptions</option><option value="pending">Pending emails</option><option value="sent">Emailed</option></select></Field>}
+  </div>
+}
+function localFilter(rows,f){return rows.filter(r=>(!f.search||[r.displayName,r.name,r.email,r.department,r.manager,r.teamLead].some(v=>String(v||'').toLowerCase().includes(f.search.toLowerCase())))&&['department','manager','teamLead'].every(k=>!f[k]||r[k]===f[k])&&(!f.status||(f.status==='flagged'&&r.flagged)||(f.status==='missing'&&(r.missing||r.dataIssues?.length))||(f.status==='exception'&&r.exception)||(f.status==='pending'&&r.sendable)||(f.status==='sent'&&r.mailSent)))}
+function DateControl({date,setDate,dates=[]}){return <div className="hr-date-control"><Button aria-label="Previous date" onClick={()=>setDate(shift(date,-1))}>‹</Button><input type="date" aria-label="Report date" value={date} max={today()} onChange={e=>e.target.value&&setDate(e.target.value)}/><Button aria-label="Next date" disabled={date>=today()} onClick={()=>setDate(shift(date,1))}>›</Button>{dates.length>0&&<select aria-label="Saved report dates" value={dates.includes(date)?date:''} onChange={e=>e.target.value&&setDate(e.target.value)}><option value="">Saved dates</option>{dates.map(v=><option key={v} value={v}>{fmtDate(v)}</option>)}</select>}</div>}
+export default function App(){
+  const [status,setStatus]=useState(null),[expired,setExpired]=useState(false),[page,setPage]=useState('dashboard');
+  const [date,setDate]=useState(''),[dash,setDash]=useState(null),[employees,setEmployees]=useState([]),[toast,setToast]=useState(null),[loading,setLoading]=useState(false);
+  const toastTimer=useRef(null),request=useRef(0);
+  const say=useCallback((message,kind='good')=>{setToast({message,kind});clearTimeout(toastTimer.current);toastTimer.current=setTimeout(()=>setToast(null),6500)},[]);
+  const initial=useCallback(async()=>{try{const s=await api('/api/status');setStatus(s);if(s.user){const [d,e]=await Promise.all([api('/api/dashboard'),api('/api/employees')]);setDash(d);setDate(d.report?.reportDate||today());setEmployees(e.employees);}}catch(e){setStatus(old=>old||{user:null});say(e.message,'bad')}},[say]);
+  useEffect(()=>{initial();setSessionLostHandler(()=>{setExpired(true);setStatus(s=>({...s,user:null}));setDash(null);setEmployees([]);});return()=>setSessionLostHandler(null)},[initial]);
+  const refresh=useCallback(async(d=date)=>{if(!d)return;const seq=++request.current;setLoading(true);try{const [data,roster]=await Promise.all([api('/api/dashboard?date='+d),api('/api/employees')]);if(seq===request.current){setDash(data);setEmployees(roster.employees)}}catch(e){if(seq===request.current)say(e.message,'bad')}finally{if(seq===request.current)setLoading(false)}},[date,say]);
+  useEffect(()=>{if(status?.user&&date)refresh(date)},[status?.user,date]);
+  useEffect(()=>{if(!status?.user)return;const t=setInterval(()=>api('/api/auth/me').catch(()=>{}),60000);return()=>clearInterval(t)},[status?.user]);
+  async function logout(){try{await api('/api/auth/logout',{method:'POST'})}finally{setStatus({user:null});setEmployees([]);setDash(null);setDate('');setPage('dashboard');setExpired(false)}}
+  if(!status)return <main className="login-wrap"><div className="hr-loading">Connecting to Aetius HR…</div></main>;
+  if(!status.user)return <LoginScreen expired={expired} onSignedIn={async()=>{setExpired(false);await initial()}}/>;
+  const go=(p,d)=>{setPage(p);if(d)setDate(d)};
+  const current=dash?.selectedDate===date||dash?.report?.reportDate===date?dash:null;
+  return <div className="hr-app">
+    <aside className="hr-sidebar"><div className="hr-brand"><span className="hr-logo">A</span><div>Aetius <strong>HR</strong><small>People & performance</small></div></div>
+      <nav aria-label="HR navigation">{pages.map(([id,label,icon])=><button key={id} className={page===id?'active':''} onClick={()=>go(id)}><span aria-hidden="true" className="hr-nav-icon">{icon}</span>{label}</button>)}</nav>
+      <div className="hr-sidebar-foot"><span className="hr-connection"><i className={status.db?.connected?'online':''}/>{status.db?.connected?'Database connected':'Connection unavailable'}</span><span className="hr-user">{status.user}</span><button onClick={logout}>Sign out ↗</button></div>
+    </aside>
+    <main className="hr-main"><header className="hr-topbar"><div><div className="hr-breadcrumb">Aetius HR / {pages.find(p=>p[0]===page)?.[1]}</div><h1>{pages.find(p=>p[0]===page)?.[1]}</h1></div><div className="hr-top-actions">{current?.thresholds?.emailsEnabled===false?<Chip value="Paused"/>:<span className="hr-manual"><i/>Manual email approval</span>}<Button onClick={()=>refresh()}>↻ Refresh</Button></div></header>
+      {(page==='dashboard'||page==='email')&&<div className="hr-datebar"><DateControl date={date||today()} setDate={setDate} dates={dash?.availableDates||[]}/><span className="hr-muted">{loading?'Refreshing…':current?.report?'Report: '+fmtDate(date):'No saved report for this date'}</span></div>}
+      {page==='dashboard'&&<Dashboard dash={current} date={date} employees={employees} loading={loading} go={go}/>}
+      {page==='import'&&<ImportReports say={say} onSaved={d=>{setDate(d);refresh(d)}} go={go}/>}
+      {page==='employees'&&<Employees employees={employees} say={say} refresh={refresh}/>}
+      {page==='calendar'&&<Calendar employees={employees} say={say} refresh={refresh}/>}
+      {page==='email'&&<EmailCentre dash={current} date={date} say={say} refresh={refresh} go={go}/>}
+      {page==='reports'&&<Reports employees={employees} say={say} go={go} refresh={refresh} date={date}/>}
+      {page==='followups'&&<Followups say={say} date={date||today()} refresh={refresh}/>}
+      {page==='settings'&&<Settings status={status} say={say} refresh={refresh}/>}
+      {page==='audit'&&<Audit say={say}/>}
+    </main>
+    {toast&&<div className={'hr-toast '+toast.kind} role="status"><span>{toast.message}</span><button onClick={()=>setToast(null)} aria-label="Dismiss">×</button></div>}
+  </div>
+}
+function Dashboard({dash,date,employees,loading,go}){
+  const [filters,setFilters]=useState({}),[sort,setSort]=useState('name');
+  const s=dash?.summary||{},rows=localFilter(dash?.rows||[],filters).sort((a,b)=>sort==='hours'?(a.hours??-1)-(b.hours??-1):sort==='activity'?(a.activity??-1)-(b.activity??-1):a.displayName.localeCompare(b.displayName));
+  const cards=[['Active employees',dash?.roster?.active??0,'people',''],['Reported',s.members??0,'reported',''],['Below standard',s.flagged??0,'flagged','flag'],['Missing / invalid data',s.missingData??0,'missing','flag'],['On leave',s.leave??0,'exception',''],['Pending emails',(s.activityPending||0)+(s.hoursPending||0),'pending',''],['Emails sent',(s.activitySent||0)+(s.hoursSent||0),'sent','ok'],['Verification required',s.verificationRequired??0,'verification','bad']];
+  return <>
+    {!dash?.report&&<div className="hr-notice"><div><strong>No report saved for {fmtDate(date)}</strong><div>Import a completed workday to review employee activity. Missing data never triggers an automatic reminder.</div></div><Button variant="primary" onClick={()=>go('import')}>Import report</Button></div>}
+    {dash?.report&&(dash.report.finalized===false||dash.report.archivedAt)&&<div className="hr-notice">{dash.report.archivedAt?'This report is archived. Emails are blocked.':'This report is a draft. Emails are blocked.'}</div>}
+    <div className="hr-metrics">{cards.map(([label,value,type,color])=><button key={label} className={'hr-metric '+color} onClick={()=>type==='people'?go('employees'):type==='pending'||type==='verification'?go('email'):setFilters(f=>({...f,status:['flagged','missing','exception','sent'].includes(type)?type:''}))}><span>{label}</span><strong>{value}</strong><small>{type==='pending'?'Review & approve':type==='verification'?'Check delivery':type==='people'?'View roster':'View records'} ↗</small></button>)}</div>
+    <div className="hr-two">
+      <Panel title="Working hours" description="Valid data for the selected day"><div className="hr-big-value">{hrs(s.avgHours)} <small>average</small></div><div className="hr-progress"><i style={{width:Math.min(100,(s.avgHours||0)/(dash?.thresholds?.hoursThreshold||8.5)*100)+'%'}}/></div><div className="hr-caption">Default standard: {hrs(dash?.thresholds?.hoursThreshold??8.5)} hours · Total {num(s.totalHours)} hrs</div></Panel>
+      <Panel title="Tracking activity" description="Average of valid employee rows"><div className="hr-big-value">{s.avgActivity==null?'—':num(s.avgActivity)+'%'} <small>average</small></div><div className="hr-progress"><i style={{width:Math.min(100,s.avgActivity||0)+'%'}}/></div><div className="hr-caption">Default standard: {dash?.thresholds?.activityThreshold??40}% · Activity is one review signal, not a performance decision.</div></Panel>
+    </div>
+    <Panel title="Daily review" description={loading?'Loading report…':rows.length+' employee records'} actions={<Button variant="primary" onClick={()=>go('email')}>Review emails</Button>}>
+      <FilterBar filters={filters} onChange={setFilters} employees={employees}/>
+      <div className="hr-table-tools"><span>{rows.length} records</span><Field label="Sort"><select value={sort} onChange={e=>setSort(e.target.value)}><option value="name">Employee A–Z</option><option value="hours">Lowest hours</option><option value="activity">Lowest activity</option></select></Field></div>
+      <Table headers={['Employee','Department','Hours / target','Activity / target','Review status','Email status']} empty={!rows.length?'No employee records.':null}>{rows.map((r,i)=><tr key={r.employeeId||r.name+i}><td><strong>{r.displayName}</strong><small>{r.email||'No email'}</small></td><td>{r.department||'—'}</td><td className={r.lowHours?'hr-negative':''}>{hrs(r.hours)} / {hrs(r.hoursThreshold)}</td><td className={r.lowActivity?'hr-negative':''}>{r.activity==null?'—':num(r.activity)+'%'} / {r.activityThreshold}%</td><td><Chip value={rowStatus(r)}/>{r.dataIssues?.length>0&&<small>{r.dataIssues.join('; ')}</small>}</td><td><small>Efficiency: {r.activityState}</small><small>Hours: {r.hoursState}</small>{r.hold&&<small>{r.hold}</small>}</td></tr>)}</Table>
+    </Panel>
+  </>
+}
+function ImportReports({say,onSaved,go}){
+  const [file,setFile]=useState(null),[reportDate,setReportDate]=useState(shift(today(),-1)),[dateOrder,setDateOrder]=useState('DMY'),[hourUnit,setHourUnit]=useState('hours'),[activityUnit,setActivityUnit]=useState('percent'),[finalized,setFinalized]=useState(true),[preview,setPreview]=useState(null),[results,setResults]=useState(null),[confirmed,setConfirmed]=useState(false),[idx,setIdx]=useState(0);
+  const [busy,run]=useTask(say);
+  const [sheet,setSheet]=useState(''),[sheets,setSheets]=useState([]);
+  function form(token){const f=new FormData();f.append('file',file);for(const [k,v] of Object.entries({reportDate,dateOrder,hourUnit,activityUnit,finalized:String(finalized),...(sheet?{sheet}:{}),...(token?{token}:{})}))f.append(k,v);return f;}
+  function reset(){setPreview(null);setConfirmed(false);setResults(null)}
+  const current=preview?.days[idx];
+  return <>
+    <Panel title="Import tracking report" description="CSV, XLS or XLSX · up to 4 MiB. Dates from the file take priority.">
+      <div className="hr-upload"><div className="hr-upload-mark">⇧</div><h3>{file?file.name:'Choose your Hubstaff export'}</h3><p>Time & activities, grouped by member or project.</p><input aria-label="Choose report file" type="file" accept=".csv,.xls,.xlsx" disabled={busy} onChange={e=>{setFile(e.target.files[0]||null);setSheet('');setSheets([]);reset()}}/></div>
+      <div className="hr-fields four">
+        <Field label="Date if file has no date column"><input type="date" value={reportDate} max={today()} disabled={busy} onChange={e=>{setReportDate(e.target.value);reset()}}/></Field>
+        <Field label="Text date format"><select value={dateOrder} disabled={busy} onChange={e=>{setDateOrder(e.target.value);reset()}}><option value="DMY">DD/MM/YYYY</option><option value="MDY">MM/DD/YYYY</option></select></Field>
+        <Field label="Unformatted time numbers"><select value={hourUnit} disabled={busy} onChange={e=>{setHourUnit(e.target.value);reset()}}><option value="hours">Decimal hours</option><option value="excel">Excel day fractions</option></select></Field>
+        <Field label="Unformatted activity numbers"><select value={activityUnit} disabled={busy} onChange={e=>{setActivityUnit(e.target.value);reset()}}><option value="percent">0–100 percentage</option><option value="fraction">0–1 fractions</option></select></Field>
+      </div>
+      {sheets.length>1&&<Field label="Worksheet to import (one sheet at a time)"><select disabled={busy} value={sheet} onChange={e=>{setSheet(e.target.value);reset()}}><option value="">First matching sheet</option>{sheets.map(s=><option key={s}>{s}</option>)}</select></Field>}
+      <div className="hr-actions"><Check checked={finalized} disabled={busy} onChange={v=>{setFinalized(v);reset()}}>Completed workday report</Check><Button variant="primary" disabled={!file||busy} onClick={()=>run(async()=>{if(file.size>4*1024*1024)throw Error('Split files over 4 MiB.');const p=await api('/api/upload/preview',{method:'POST',body:form()});setPreview(p);setSheets(p.sheets||[]);setIdx(0);setConfirmed(false);setResults(null)})}>{busy?'Working…':'Validate & preview'}</Button></div>
+    </Panel>
+    {preview&&<Panel title="Review import" description={'Worksheet: '+preview.sheet+' · '+preview.days.length+' dates'}>
+      <div className="hr-import-summary"><div><strong>{preview.days.reduce((n,d)=>n+d.incoming,0)}</strong><small>Incoming records</small></div><div><strong>{preview.unknown.length}</strong><small>New names to verify</small></div><div><strong>{preview.days.reduce((n,d)=>n+d.invalid,0)}</strong><small>Rows needing review</small></div><div><strong>{preview.days.reduce((n,d)=>n+d.retained.length,0)}</strong><small>Existing rows retained</small></div></div>
+      {!!preview.unknown.length&&<p className="hr-notice">New names are added as pending verification and cannot receive emails until activated: {preview.unknown.join(', ')}</p>}
+      <Field label="Review date"><select value={idx} disabled={busy} onChange={e=>setIdx(+e.target.value)}>{preview.days.map((d,i)=><option key={d.date} value={i}>{fmtDate(d.date)} — {d.incoming} incoming, {d.existing} stored</option>)}</select></Field>
+      {current&&<>{current.retained.length>0&&<p className="hr-notice">Existing rows omitted in this file will be kept: {current.retained.join(', ')}</p>}{current.missing.length>0&&<p className="hr-notice">Missing expected employees: {current.missing.join(', ')}</p>}
+      <Table headers={['Employee','Hours','Activity','Validation']}>{current.rows.map((r,i)=><tr key={i}><td>{r.name}</td><td>{hrs(r.hours)}</td><td>{r.activity==null?'—':r.activity+'%'}</td><td>{r.dataIssues.length?<span className="hr-negative">{r.dataIssues.join('; ')}</span>:r.exception||'Valid'}</td></tr>)}</Table></>}
+      <div className="hr-actions hr-footer-actions"><Check checked={confirmed} disabled={busy||!!results} onChange={setConfirmed}>I reviewed the dates, values and existing data. Save corrections without removing omitted records.</Check>
+      <Button variant="primary" disabled={busy||!confirmed||!!results} onClick={()=>run(async()=>{const r=await api('/api/upload',{method:'POST',body:form(preview.token)});setResults(r);if(r.savedDates.length)onSaved(r.savedDates.at(-1));say(r.savedDates.length+' dates saved; '+r.results.filter(x=>x.status==='not saved').length+' not saved.',r.results.some(x=>x.status==='not saved')?'bad':'good')})}>Confirm & save</Button></div>
+    </Panel>}
+    {results&&<Panel title="Import results" actions={<Button variant="primary" onClick={()=>go('dashboard')}>Open dashboard</Button>}><Table headers={['Date','Result','Details']}>{results.results.map(r=><tr key={r.date}><td>{fmtDate(r.date)}</td><td><Chip value={r.status==='not saved'?'Failed':'Saved'}/></td><td>{r.error||r.status}</td></tr>)}</Table></Panel>}
+  </>
+}
+const employeeFields=[['name','Full name'],['email','Email address'],['department','Department'],['manager','Manager'],['teamLead','Team leader'],['externalId','Tracking system ID'],['joiningDate','Joining date','date'],['leavingDate','Last/ending date (first non-working day)','date'],['pauseUntil','Pause reminders through','date']];
+function EmployeeDialog({emp,onClose,onSave,busy}){
+  const [draft,setDraft]=useState({...Object.fromEntries(employeeFields.map(([k])=>[k,emp?.[k]||''])),status:emp?.status||'active',activityThreshold:emp?.activityThreshold??'',hoursThreshold:emp?.hoursThreshold??'',note:emp?.note||'',exclude:!!emp?.exclude,excludeActivity:!!emp?.excludeActivity,excludeHours:!!emp?.excludeHours});
+  const change=(k,v)=>setDraft(p=>({...p,[k]:v}));
+  const submit=e=>{e.preventDefault();onSave({...draft,activityThreshold:draft.activityThreshold===''?null:Number(draft.activityThreshold),hoursThreshold:draft.hoursThreshold===''?null:Number(draft.hoursThreshold)})};
+  return <Dialog title={emp?'Edit employee':'Add employee'} onClose={onClose} busy={busy} footer={<><Button onClick={onClose} disabled={busy}>Cancel</Button><Button type="submit" form="employee-form" variant="primary" disabled={busy}>{busy?'Saving…':'Save employee'}</Button></>}>
+    <form id="employee-form" onSubmit={submit}><div className="hr-fields two">{employeeFields.map(([k,label,type])=><Field key={k} label={label}><input type={type||(k==='email'?'email':'text')} required={k==='name'} value={draft[k]} onChange={e=>change(k,e.target.value)} maxLength={250}/></Field>)}
+    <Field label="Status"><select value={draft.status} onChange={e=>change('status',e.target.value)}><option value="active">Active</option><option value="inactive">Inactive</option><option value="pending">Pending verification</option></select></Field>
+    <Field label="Minimum daily hours (blank = default)"><input type="number" min="0" max="24" step="0.01" value={draft.hoursThreshold} onChange={e=>change('hoursThreshold',e.target.value)}/></Field>
+    <Field label="Minimum activity % (blank = default)"><input type="number" min="0" max="100" step="0.01" value={draft.activityThreshold} onChange={e=>change('activityThreshold',e.target.value)}/></Field>
+    </div><div className="hr-divider"/><h3>Email preferences</h3><div className="hr-check-stack"><Check checked={!draft.exclude} onChange={v=>change('exclude',!v)}>Allow employee emails</Check><Check disabled={draft.exclude} checked={!draft.excludeActivity} onChange={v=>change('excludeActivity',!v)}>Efficiency reminders</Check><Check disabled={draft.exclude} checked={!draft.excludeHours} onChange={v=>change('excludeHours',!v)}>Short-hours reminders</Check></div>
+    <Field label="Internal HR note"><textarea rows="3" maxLength={2000} value={draft.note} onChange={e=>change('note',e.target.value)}/></Field></form>
+  </Dialog>
+}
+function Employees({employees,say,refresh}){
+  const [filters,setFilters]=useState({}),[status,setStatus]=useState('all'),[selected,setSelected]=useState([]),[edit,setEdit]=useState(null),[bulk,setBulk]=useState(''),[busy,run]=useTask(say);
+  const rows=localFilter(employees,filters).filter(e=>status==='all'||(e.status||'active')===status);
+  const active=employees.filter(e=>(e.status||'active')==='active').length;
+  const selectedIds=selected.filter(id=>employees.some(e=>e._id===id));
+  const opts={active:{status:'active'},inactive:{status:'inactive'},pause:{exclude:true},enable:{exclude:false},activityOff:{excludeActivity:true},activityOn:{excludeActivity:false},hoursOff:{excludeHours:true},hoursOn:{excludeHours:false}};
+  async function save(patch){await api(edit._id?'/api/employees/'+edit._id:'/api/employees',{method:edit._id?'PATCH':'POST',body:patch});setEdit(null);await refresh();say('Employee saved.')}
+  return <>
+    <div className="hr-metrics three">{[['Active',active,'active'],['Inactive',employees.filter(e=>e.status==='inactive').length,'inactive'],['Pending verification',employees.filter(e=>e.status==='pending').length,'pending']].map(([l,n,v])=><button className={'hr-metric '+(status===v?'selected':'')} key={v} onClick={()=>setStatus(v)}><span>{l}</span><strong>{n}</strong><small>View employees ↗</small></button>)}</div>
+    <Panel title="Employee directory" description="Deactivate instead of deleting. Inactive and unverified employees cannot receive reminders." actions={<Button variant="primary" onClick={()=>setEdit({})}>+ Add employee</Button>}>
+      <FilterBar filters={filters} onChange={setFilters} employees={employees} includeStatus={false}/>
+      <div className="hr-actions hr-list-actions"><Field label="Status"><select value={status} onChange={e=>setStatus(e.target.value)}><option value="all">All statuses</option><option value="active">Active</option><option value="inactive">Inactive</option><option value="pending">Pending verification</option></select></Field><span>{selectedIds.length} selected</span><select aria-label="Bulk action" value={bulk} onChange={e=>setBulk(e.target.value)}><option value="">Bulk actions</option>{[['active','Activate'],['inactive','Deactivate'],['pause','Disable all mail'],['enable','Enable all mail'],['activityOff','Disable efficiency mail'],['activityOn','Enable efficiency mail'],['hoursOff','Disable hours mail'],['hoursOn','Enable hours mail']].map(([v,l])=><option value={v} key={v}>{l}</option>)}</select><Button disabled={!bulk||!selectedIds.length||busy} onClick={()=>{if(window.confirm('Apply this change to '+selectedIds.length+' employees?'))run(async()=>{await api('/api/employees/bulk',{method:'PATCH',body:{ids:selectedIds,patch:opts[bulk]}});setSelected([]);setBulk('');await refresh();say('Employees updated.')})}}>Apply</Button></div>
+      <Table headers={[<input aria-label="Select all visible employees" type="checkbox" checked={rows.length>0&&rows.every(e=>selected.includes(e._id))} onChange={e=>setSelected(e.target.checked?[...new Set([...selected,...rows.map(r=>r._id)])]:selected.filter(id=>!rows.some(r=>r._id===id)))}/>,'Employee','Department / manager','Status','Hours / activity target','Mail preferences','Action']} empty={!rows.length?'No employees match your filters.':null}>
+        {rows.map(e=><tr key={e._id}><td><input type="checkbox" aria-label={'Select '+e.name} checked={selected.includes(e._id)} onChange={v=>setSelected(v.target.checked?[...selected,e._id]:selected.filter(id=>id!==e._id))}/></td><td><strong>{e.name}</strong><small>{e.email||'Email not provided'}</small></td><td>{e.department||'—'}<small>{e.manager||'No manager'}{e.teamLead?' · TL: '+e.teamLead:''}</small></td><td><Chip value={e.status==='pending'?'Pending verification':e.status==='inactive'?'Inactive':'Active'}/></td><td>{e.hoursThreshold==null?'Default':hrs(e.hoursThreshold)} / {e.activityThreshold==null?'Default':e.activityThreshold+'%'}</td><td>{e.exclude?'All off':<><small>Efficiency: {e.excludeActivity?'Off':'On'}</small><small>Hours: {e.excludeHours?'Off':'On'}</small></>}{e.pauseUntil&&<small>Paused through {e.pauseUntil}</small>}</td><td><Button onClick={()=>setEdit(e)}>Edit</Button></td></tr>)}
+      </Table>
+    </Panel>
+    {edit&&<EmployeeDialog emp={edit._id?edit:null} onClose={()=>setEdit(null)} busy={busy} onSave={patch=>run(()=>save(patch))}/>}
+  </>
+}
+function Calendar({employees,say,refresh}){
+  const {data:s,loading,reload}=useRemote('/api/settings',say);
+  const [person,setPerson]=useState(''),[date,setDate]=useState(today()),[fraction,setFraction]=useState('1'),[note,setNote]=useState(''),[holiday,setHoliday]=useState(today()),[holidayNote,setHolidayNote]=useState(''),[busy,run]=useTask(say);
+  const leaves=employees.flatMap(e=>(e.leaves||[]).map(l=>({...l,employee:e.name,id:e._id}))).sort((a,b)=>b.date.localeCompare(a.date));
+  const update=async(message)=>{reload();await refresh();say(message)};
+  return <>
+    <Panel title="Working calendar" description="Set the days your company normally works. Holidays override regular working days.">
+      {!s?<Empty text={loading?'Loading settings…':'Settings unavailable.'}/>:<><div className="hr-actions">{['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map((d,i)=><Check key={d} disabled={busy} checked={s.workdays.includes(i)} onChange={v=>run(async()=>{await api('/api/settings',{method:'PATCH',body:{workdays:v?[...s.workdays,i]:s.workdays.filter(x=>x!==i)}});await update('Working calendar updated.')})}>{d}</Check>)}</div><p className="hr-caption">All days are initially enabled to preserve existing behaviour. Configure your actual workweek here.</p></>}
+    </Panel>
+    <div className="hr-two">
+      <Panel title="Record approved leave"><form onSubmit={e=>{e.preventDefault();run(async()=>{await api('/api/employees/'+person+'/leave',{method:'PUT',body:{date,fraction:Number(fraction),note}});setNote('');await update('Leave saved.')})}}><div className="hr-fields two"><Field label="Employee"><select required value={person} onChange={e=>setPerson(e.target.value)}><option value="">Choose employee</option>{employees.map(e=><option key={e._id} value={e._id}>{e.name}</option>)}</select></Field><Field label="Date"><input type="date" required value={date} onChange={e=>setDate(e.target.value)}/></Field><Field label="Leave duration"><select value={fraction} onChange={e=>setFraction(e.target.value)}><option value="1">Full day</option><option value="0.5">Half day</option></select></Field><Field label="Note"><input value={note} onChange={e=>setNote(e.target.value)} placeholder="Optional HR note"/></Field></div><Button variant="primary" type="submit" disabled={busy||!person}>Save leave</Button></form></Panel>
+      <Panel title="Add company holiday"><form onSubmit={e=>{e.preventDefault();run(async()=>{await api('/api/holidays',{method:'PUT',body:{date:holiday,note:holidayNote}});setHolidayNote('');await update('Holiday saved.')})}}><div className="hr-fields"><Field label="Date"><input required type="date" value={holiday} onChange={e=>setHoliday(e.target.value)}/></Field><Field label="Holiday name"><input value={holidayNote} onChange={e=>setHolidayNote(e.target.value)} placeholder="Holiday / office closure"/></Field></div><Button type="submit" variant="primary" disabled={busy}>Save holiday</Button></form></Panel>
+    </div>
+    <Panel title="Employee leave"><Table headers={['Date','Employee','Duration','Note','Action']} empty={!leaves.length?'No leave entries.':null}>{leaves.map(l=><tr key={l.id+l.date}><td>{fmtDate(l.date)}</td><td>{l.employee}</td><td>{l.fraction===1?'Full day':'Half day'}</td><td>{l.note||'—'}</td><td><Button disabled={busy} onClick={()=>window.confirm('Remove this leave exception?')&&run(async()=>{await api('/api/employees/'+l.id+'/leave/'+l.date,{method:'DELETE'});await update('Leave removed.')})}>Remove</Button></td></tr>)}</Table></Panel>
+    <Panel title="Company holidays"><Table headers={['Date','Holiday','Action']} empty={!s?.holidays?.length?'No holidays entered.':null}>{(s?.holidays||[]).slice().sort((a,b)=>a.date.localeCompare(b.date)).map(h=><tr key={h.date}><td>{fmtDate(h.date)}</td><td>{h.note||'Holiday'}</td><td><Button disabled={busy} onClick={()=>window.confirm('Remove this holiday?')&&run(async()=>{await api('/api/holidays/'+h.date,{method:'DELETE'});await update('Holiday removed.')})}>Remove</Button></td></tr>)}</Table></Panel>
+  </>
+}
+function ReminderDialog({entry,onClose,onDone,say}){
+  const [note,setNote]=useState(entry.note||''),[status,setStatus]=useState(entry.action==='verify'?'delivered':entry.status||'responded'),[busy,run]=useTask(say);
+  return <Dialog title={entry.action==='verify'?'Verify delivery':entry.action==='skip'?'Skip reminder':entry.action==='unskip'?'Reopen reminder':'Record follow-up'} onClose={onClose} busy={busy}
+    footer={<><Button disabled={busy} onClick={onClose}>Cancel</Button><Button variant="primary" disabled={busy||(!note.trim()&&status!=='awaiting')} onClick={()=>run(async()=>{await api('/api/hr/reminder',{method:'PATCH',body:{date:entry.date,name:entry.name,kind:entry.kind,action:entry.action,status,note}});await onDone();onClose();say('Reminder updated.')})}>Save</Button></>}>
+    <p><strong>{entry.displayName||entry.name}</strong> · {kindLabel(entry.kind)} · {fmtDate(entry.date)}</p>
+    {entry.action==='verify'&&<div className="hr-notice">Check the sender mailbox and SMTP logs before confirming delivery. This is not an automatic retry.</div>}
+    {(entry.action==='verify'||entry.action==='followup')&&<Field label="Status"><select value={status} onChange={e=>setStatus(e.target.value)}>{(entry.action==='verify'?[['delivered','Confirmed delivered'],['not delivered','Confirmed not delivered']]:[['awaiting','Awaiting response'],['responded','Response received'],['resolved','Resolved']]).map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></Field>}
+    <Field label={entry.action==='followup'?'Employee explanation / HR note':'Reason or evidence'}><textarea rows="5" value={note} onChange={e=>setNote(e.target.value)} maxLength={5000}/></Field>
+  </Dialog>
+}
+function EmailCentre({dash,date,say,refresh,go}){
+  const [kind,setKind]=useState('activity'),[filter,setFilter]=useState('all'),[search,setSearch]=useState(''),[selected,setSelected]=useState([]),[preview,setPreview]=useState(null),[result,setResult]=useState(null),[progress,setProgress]=useState(null),[edit,setEdit]=useState(null),[log,setLog]=useState(null),[busy,run]=useTask(say);
+  useEffect(()=>{setSelected([]);setPreview(null);setResult(null)},[date,kind]);
+  const rows=(dash?.rows||[]).filter(r=>!r.missing&&(r[kind==='activity'?'lowActivity':'lowHours']||r[kind+'MailSent']||r[kind+'MailError']||r.skips?.[kind]||r.mailEvents?.some(e=>e.kind===kind)));
+  const ready=rows.filter(r=>r[kind==='activity'?'pendingActivity':'pendingHours']);
+  const visible=rows.filter(r=>(filter==='all'||emailState(r,kind)===filter)&&(!search||r.displayName.toLowerCase().includes(search.toLowerCase())||r.email.toLowerCase().includes(search.toLowerCase())));
+  const chosen=ready.filter(r=>selected.includes(r.name));
+  async function review(names){const p=await api('/api/mail/preview',{method:'POST',body:{date,kind,names}});if(!p.previews.length){say('No eligible reminders. Refresh the report.','bad');await refresh();return}setPreview({...p,requested:names.length});setResult(null)}
+  async function send(){let sent=[],failed=[],skipped=[];const list=preview.previews;setProgress({done:0,total:list.length});
+    try{for(let i=0;i<list.length;i+=4){const r=await api('/api/mail/send',{method:'POST',body:{date:preview.date,kind:preview.kind,approvals:list.slice(i,i+4).map(p=>p.approval)}});sent.push(...r.sent);failed.push(...r.failed);skipped.push(...r.skipped);setProgress({done:Math.min(i+4,list.length),total:list.length})}}
+    catch(err){skipped.push({error:'Batch interrupted: '+err.message+' Review current delivery status before retrying.'})}
+    finally{setResult({sent,failed,skipped});setPreview(null);setSelected([]);setProgress(null);await refresh(preview.date);say(sent.length+' sent · '+failed.length+' failed · '+skipped.length+' skipped',failed.length||skipped.length?'bad':'good')}
+  }
+  return <>
+    <div className="hr-notice"><div><strong>{dash?.thresholds?.emailsEnabled===false?'All employee reminders are paused':'Manual email approval is enabled'}</strong><div>Only reviewed, eligible reminders are sent. No automated sending.</div></div><Button onClick={()=>go('settings')}>Email settings</Button></div>
+    <div className="hr-metrics three">{[['Ready',ready.length],['Sent',rows.filter(r=>emailState(r,kind)==='Sent').length],['Needs verification',rows.filter(r=>emailState(r,kind)==='Verification required').length]].map(([l,n])=><div className="hr-metric" key={l}><span>{l}</span><strong>{n}</strong></div>)}</div>
+    <Panel title="Reminder queue" actions={<><Button variant="primary" disabled={!chosen.length||busy} onClick={()=>run(()=>review(chosen.map(r=>r.name)))}>Review selected ({chosen.length})</Button><Button disabled={!ready.length||busy} onClick={()=>run(()=>review(ready.map(r=>r.name)))}>Review all ({ready.length})</Button></>}>
+      <div className="hr-segment">{['activity','hours'].map(k=><button disabled={busy} className={kind===k?'active':''} key={k} onClick={()=>setKind(k)}>{kindLabel(k)}</button>)}</div>
+      <div className="hr-filters"><Field label="Search"><input value={search} onChange={e=>setSearch(e.target.value)}/></Field><Field label="Email status"><select value={filter} onChange={e=>setFilter(e.target.value)}>{['all','Ready','Sent','Failed','Paused','Skipped','Missing email','Verification required'].map(v=><option value={v} key={v}>{v==='all'?'All':v}</option>)}</select></Field></div>
+      <Table headers={[<input type="checkbox" aria-label="Select all eligible visible reminders" checked={visible.some(r=>ready.includes(r))&&visible.filter(r=>ready.includes(r)).every(r=>selected.includes(r.name))} onChange={e=>setSelected(e.target.checked?[...new Set([...selected,...visible.filter(r=>ready.includes(r)).map(r=>r.name)])]:selected.filter(n=>!visible.some(r=>r.name===n)))}/>,'Employee','Email','Actual / expected','Status','Actions']} empty={!visible.length?'No reminders match this view.':null}>
+      {visible.map(r=>{const state=emailState(r,kind);return <tr key={r.name}><td><input type="checkbox" checked={selected.includes(r.name)&&ready.includes(r)} disabled={!ready.includes(r)||busy} aria-label={'Select '+r.displayName} onChange={e=>setSelected(e.target.checked?[...selected,r.name]:selected.filter(n=>n!==r.name))}/></td><td><strong>{r.displayName}</strong><small>{r.department||''}</small></td><td>{r.email||'Missing email'}</td><td>{kind==='activity'?num(r.activity)+'% / '+r.activityThreshold+'%':hrs(r.hours)+' / '+hrs(r.hoursThreshold)}</td><td><Chip value={state}/>{r.hold&&<small>{r.hold}</small>}{r[kind+'MailError']&&<small>{r[kind+'MailError']}</small>}</td><td><div className="hr-actions compact">{ready.includes(r)&&<Button disabled={busy} onClick={()=>run(()=>review([r.name]))}>Review</Button>}{state==='Verification required'?<Button disabled={busy} onClick={()=>setEdit({...r,kind,date,action:'verify'})}>Verify</Button>:state==='Sent'?<Button disabled={busy} onClick={()=>setEdit({...r,kind,date,action:'followup',status:r.followups?.[kind]?.status,note:r.followups?.[kind]?.note})}>Follow-up</Button>:state==='Skipped'?<Button disabled={busy} onClick={()=>setEdit({...r,kind,date,action:'unskip'})}>Reopen</Button>:<Button disabled={busy||dash?.report?.archivedAt} onClick={()=>setEdit({...r,kind,date,action:'skip'})}>Skip</Button>}{(r[kind+'MailSent']||r.mailEvents?.some(e=>e.kind===kind))&&<Button onClick={()=>setLog({...r,kind,date})}>History</Button>}</div></td></tr>})}
+      </Table>
+    </Panel>
+    {preview&&<Dialog title={'Review '+preview.previews.length+' '+kindLabel(preview.kind).toLowerCase()+(preview.previews.length===1?' reminder':' reminders')} onClose={()=>setPreview(null)} busy={busy} footer={<><Button disabled={busy} onClick={()=>setPreview(null)}>Cancel</Button><Button disabled={busy} variant="primary" onClick={()=>run(send)}>{progress?'Sending '+progress.done+' / '+progress.total:'Approve & send '+preview.previews.length}</Button></>}>
+      <p><strong>Work date: {fmtDate(preview.date)}</strong>{preview.cc?' · CC: '+preview.cc:''}</p>{preview.requested!==preview.previews.length&&<div className="hr-notice">Some requested recipients are no longer eligible and were excluded.</div>}
+      {preview.previews.map(p=><div className="hr-mail-preview" key={p.name}><small>To: {p.email}</small><strong>{p.subject}</strong><pre>{p.text}</pre></div>)}
+    </Dialog>}
+    {result&&<Panel title="Delivery results"><div className="hr-actions"><Chip value="Sent"/> {result.sent.length}<Chip value="Failed"/> {result.failed.length}<Chip value="Skipped"/> {result.skipped.length}</div><Table headers={['Employee','Outcome','Details']}>{['sent','failed','skipped'].flatMap(k=>result[k].map((r,i)=><tr key={k+i}><td>{r.name||'—'}</td><td>{k}</td><td>{r.error||r.email}</td></tr>))}</Table></Panel>}
+    {edit&&<ReminderDialog entry={edit} onClose={()=>setEdit(null)} onDone={refresh} say={say}/>}
+    {log&&<Dialog title={'Delivery history · '+log.displayName} onClose={()=>setLog(null)}>{(log.mailEvents||[]).filter(e=>e.kind===log.kind).length?(log.mailEvents||[]).filter(e=>e.kind===log.kind).map((e,i)=><div className="hr-mail-preview" key={e.id||i}><strong>{e.status} · {fmtWhen(e.at)}</strong><small>{e.to||'—'} {e.cc?' · CC: '+e.cc:''} · {e.actor}</small><strong>{e.subject}</strong><pre>{e.text||e.note||e.error||''}</pre>{e.messageId&&<small>Message ID: {e.messageId}</small>}{e.rejected?.length>0&&<small>Rejected by SMTP: {e.rejected.join(', ')}</small>}</div>):<p>Legacy sent record: {fmtWhen(log[log.kind+'MailSentAt']||log.mailSentAt)||'Timestamp unavailable'}. Original message content was not stored.</p>}</Dialog>}
+  </>
+}
+function RangeControls({from,to,setFrom,setTo}){const select=(type)=>{const end=today();setTo(end);setFrom(type==='daily'?end:type==='weekly'?shift(end,-6):type==='monthly'?end.slice(0,7)+'-01':shift(end,-29))};return <div className="hr-range"><div className="hr-segment">{[['daily','Today'],['weekly','7 days'],['monthly','This month'],['custom','30 days']].map(([k,l])=><button key={k} onClick={()=>select(k)}>{l}</button>)}</div><Field label="From"><input type="date" value={from} onChange={e=>e.target.value&&setFrom(e.target.value)}/></Field><Field label="To"><input type="date" value={to} onChange={e=>e.target.value&&setTo(e.target.value)}/></Field></div>}
+function download(url){const a=document.createElement('a');a.href=url;a.download='';document.body.append(a);a.click();a.remove()}
+function Reports({employees,say,go,refresh,date}){
+  const [from,setFrom]=useState(shift(date||today(),-29)),[to,setTo]=useState(date||today()),[filters,setFilters]=useState({}),[archived,setArchived]=useState(false),[expanded,setExpanded]=useState(''),[revisions,setRevisions]=useState(null),[busy,run]=useTask(say);
+  const query=qs({from,to,...filters,archived:archived?'1':''});
+  const {data,loading,reload}=useRemote('/api/hr/range?'+query+'&detailDate='+encodeURIComponent(expanded),say);
+  const days=data?.days||[];
+  const totals=days.reduce((a,d)=>({hours:a.hours+d.summary.totalHours,records:a.records+d.summary.members,flags:a.flags+d.summary.flagged,sent:a.sent+d.summary.activitySent+d.summary.hoursSent}),{hours:0,records:0,flags:0,sent:0});
+  async function archive(d){if(!window.confirm((d.archivedAt?'Restore':'Archive')+' report for '+fmtDate(d.reportDate)+'? All data and mail history will be retained.'))return;await api('/api/report/'+d.reportDate+(d.archivedAt?'/restore':''),{method:d.archivedAt?'POST':'DELETE'});reload();await refresh();say(d.archivedAt?'Report restored.':'Report archived.')}
+  return <>
+    <Panel title="Reporting period" actions={<Button variant="primary" onClick={()=>download('/api/hr/export?'+query)} disabled={loading||from>to}>↓ Export Excel</Button>}>
+      <RangeControls from={from} to={to} setFrom={setFrom} setTo={setTo}/><FilterBar filters={filters} onChange={setFilters} employees={employees}/><Check checked={archived} onChange={setArchived}>Include archived reports</Check>
+    </Panel>
+    <div className="hr-metrics four">{[['Report dates',days.length],['Total worked hours',num(totals.hours)],['Employee-day flags',totals.flags],['Reminders sent',totals.sent]].map(([l,n])=><div className="hr-metric" key={l}><span>{l}</span><strong>{n}</strong></div>)}</div>
+    <Panel title="Activity & hours trend" description="Only valid working-day records are included in averages.">
+      {days.length?<div className="hr-trend">{days.slice(0,31).reverse().map(d=><button key={d.reportDate} onClick={()=>go('dashboard',d.reportDate)} title={fmtDate(d.reportDate)+' · '+num(d.summary.avgActivity)+'% activity · '+hrs(d.summary.avgHours)+' hours'}><div className="hr-trend-column"><i style={{height:(d.summary.avgActivity??0)+'%'}}/><b style={{height:Math.min(100,(d.summary.avgHours??0)/12*100)+'%'}}/></div><span>{d.reportDate.slice(5)}</span></button>)}</div>:<Empty text="No trend data in this range."/>}<div className="hr-legend"><span><i/>Activity %</span><span><i/>Hours (scale 0–12)</span></div>
+    </Panel>
+    <Panel title="Saved reports" description={loading?'Loading reports…':'Open a date, review an earlier version or archive it without deleting records.'}>
+      <Table headers={['Work date','Reported','Below standard','Avg hours','Avg activity','Reminders sent','Status','Actions']} empty={!days.length?'No reports in this date range.':null}>
+      {days.map(d=><React.Fragment key={d.reportDate}><tr><td><strong>{fmtDate(d.reportDate)}</strong><small>{d.sourceFile}</small></td><td>{d.summary.members}</td><td>{d.summary.flagged}</td><td>{hrs(d.summary.avgHours)}</td><td>{d.summary.avgActivity==null?'—':num(d.summary.avgActivity)+'%'}</td><td>{d.summary.activitySent+d.summary.hoursSent}</td><td><Chip value={d.archivedAt?'Archived':d.finalized?'Finalized':'Draft'}/></td><td><div className="hr-actions compact"><Button onClick={()=>go('dashboard',d.reportDate)}>Open</Button><Button onClick={()=>setExpanded(expanded===d.reportDate?'':d.reportDate)}>Details</Button><Button disabled={busy} onClick={()=>run(async()=>setRevisions({date:d.reportDate,...await api('/api/hr/revisions/'+d.reportDate)}))}>Versions</Button><Button disabled={busy} onClick={()=>run(()=>archive(d))}>{d.archivedAt?'Restore':'Archive'}</Button>{!d.archivedAt&&<Button disabled={busy} onClick={()=>run(async()=>{await api('/api/report/'+d.reportDate+'/finalize',{method:'PATCH',body:{finalized:!d.finalized}});reload();await refresh();say('Report status updated.')})}>{d.finalized?'Mark draft':'Finalize'}</Button>}</div></td></tr>
+        {expanded===d.reportDate&&<tr><td colSpan="8"><Table headers={['Employee','Department','Hours','Activity','Status','Policy basis']}>{d.rows.map((r,i)=><tr key={r.employeeId||i}><td>{r.displayName}</td><td>{r.department||'—'}</td><td>{hrs(r.hours)}</td><td>{r.activity==null?'—':r.activity+'%'}</td><td><Chip value={rowStatus(r)}/></td><td>{r.legacyPolicy?'Current rules (legacy)':'Saved threshold'}</td></tr>)}</Table></td></tr>}
+      </React.Fragment>)}</Table>
+    </Panel>
+    {revisions&&<Dialog title={'Previous versions · '+fmtDate(revisions.date)} onClose={()=>setRevisions(null)}><Table headers={['Saved at','Actor','Source','Export']} empty={!revisions.revisions.length?'No previous versions stored for this date.':null}>{revisions.revisions.map(r=><tr key={r._id}><td>{fmtWhen(r.at)}</td><td>{r.actor}</td><td>{r.report?.sourceFile}</td><td><Button onClick={()=>download('/api/hr/revisions/'+revisions.date+'/'+r._id+'/export')}>Excel</Button></td></tr>)}</Table></Dialog>}
+  </>
+}
+function Followups({say,date,refresh}){
+  const [from,setFrom]=useState(shift(date,-29)),[to,setTo]=useState(date),[filter,setFilter]=useState('awaiting'),[search,setSearch]=useState(''),[edit,setEdit]=useState(null),[page,setPage]=useState(1);
+  useEffect(()=>setPage(1),[from,to,filter,search]);
+  const {data,loading,reload}=useRemote('/api/hr/followups?'+qs({from,to,status:filter,search,page}),say);
+  const rows=data?.rows||[],summary=data?.summary||{};
+  return <><div className="hr-metrics four">{[['Awaiting response','awaiting'],['Overdue (24h)','overdue'],['Response received','responded'],['Resolved','resolved']].map(([l,k])=><button className="hr-metric" key={k} onClick={()=>setFilter(k)}><span>{l}</span><strong>{summary[k]||0}</strong></button>)}</div>
+    <Panel title="Employee follow-ups" description="Record replies manually after HR receives them. No inbox connection or automatic disciplinary action.">
+      <RangeControls from={from} to={to} setFrom={setFrom} setTo={setTo}/>
+      <div className="hr-filters"><Field label="Employee"><input value={search} onChange={e=>setSearch(e.target.value)}/></Field><Field label="Status"><select value={filter} onChange={e=>setFilter(e.target.value)}>{[['all','All'],['awaiting','Awaiting response'],['overdue','Overdue'],['responded','Response received'],['resolved','Resolved']].map(([k,l])=><option value={k} key={k}>{l}</option>)}</select></Field></div>
+      <Table headers={['Employee','Work date','Type','Sent at','Status','Latest note','Action']} empty={!rows.length?(loading?'Loading…':'No matching follow-ups.'):null}>{rows.map(r=><tr key={r.date+r.name+r.kind}><td>{r.displayName}</td><td>{fmtDate(r.date)}</td><td>{kindLabel(r.kind)}</td><td>{fmtWhen(r.sentAt)||'Unknown'}</td><td><Chip value={r.overdue?'Overdue':r.status==='awaiting'?'Awaiting response':r.status==='responded'?'Response received':'Resolved'}/></td><td>{r.note||'—'}</td><td><Button onClick={()=>setEdit({...r,action:'followup'})}>Update</Button></td></tr>)}</Table>
+      <div className="hr-actions hr-footer-actions"><span>{data?.total||0} matching reminders</span><Button disabled={page<=1||loading} onClick={()=>setPage(v=>v-1)}>Previous</Button><span>Page {page}</span><Button disabled={loading||page*(data?.size||100)>=(data?.total||0)} onClick={()=>setPage(v=>v+1)}>Next</Button></div>
+    </Panel>{edit&&<ReminderDialog entry={edit} say={say} onClose={()=>setEdit(null)} onDone={async()=>{reload();await refresh()}}/>}</>
+}
+function Settings({status,say,refresh}){
+  const {data,loading,reload}=useRemote('/api/settings',say);
+  const [draft,setDraft]=useState(null),[testTo,setTestTo]=useState(status.mailFrom||''),[testKind,setTestKind]=useState('activity'),[check,setCheck]=useState(''),[busy,run]=useTask(say);
+  useEffect(()=>{if(data)setDraft({...data})},[data]);
+  if(!draft)return <Panel title="Settings"><Empty text={loading?'Loading…':'Settings unavailable.'}/></Panel>;
+  const change=(k,v)=>setDraft(p=>({...p,[k]:v}));
+  return <>
+    <Panel title="Email policy" description="The master switch blocks employee reminders server-side. Individual preferences and leave exceptions still apply.">
+      <div className="hr-setting-row"><div><strong>Employee reminders</strong><small>Manual approval only; automatic sending is disabled.</small></div><Check checked={draft.emailsEnabled} onChange={v=>change('emailsEnabled',v)}>{draft.emailsEnabled?'Enabled':'Paused'}</Check></div>
+      <div className="hr-setting-row"><div><strong>Efficiency emails</strong><small>Allow reminders for below-standard activity.</small></div><Check checked={draft.activityEmailsEnabled} disabled={!draft.emailsEnabled} onChange={v=>change('activityEmailsEnabled',v)}/></div>
+      <div className="hr-setting-row"><div><strong>Short-hours emails</strong><small>Allow reminders for below-standard working hours.</small></div><Check checked={draft.hoursEmailsEnabled} disabled={!draft.emailsEnabled} onChange={v=>change('hoursEmailsEnabled',v)}/></div>
+      <form onSubmit={e=>{e.preventDefault();run(async()=>{await api('/api/settings',{method:'PATCH',body:{emailsEnabled:draft.emailsEnabled,activityEmailsEnabled:draft.activityEmailsEnabled,hoursEmailsEnabled:draft.hoursEmailsEnabled,activityThreshold:Number(draft.activityThreshold),hoursThreshold:Number(draft.hoursThreshold),ccEmails:draft.ccEmails}});reload();await refresh();say('Settings saved.')})}}>
+        <div className="hr-fields three"><Field label="Default activity %"><input required type="number" min="0" max="100" step="0.01" value={draft.activityThreshold} onChange={e=>change('activityThreshold',e.target.value)}/></Field><Field label="Default working hours (decimal)"><input required type="number" min="0" max="24" step="0.01" value={draft.hoursThreshold} onChange={e=>change('hoursThreshold',e.target.value)}/></Field><Field label="CC email addresses"><input value={draft.ccEmails} onChange={e=>change('ccEmails',e.target.value)} placeholder="hr@example.com"/></Field></div><p className="hr-caption">Existing saved report thresholds remain stable for new-version imports. Legacy records have no historical rule snapshot and display current rules. Timezone: {draft.timezone}.</p><Button variant="primary" type="submit" disabled={busy}>Save settings</Button>
+      </form>
+    </Panel>
+    <Panel title="Email connection" description={status.smtp?.configured?'Configured sender: '+status.mailFrom:'SMTP is not configured in Vercel.'}>
+      <div className="hr-actions"><Button disabled={busy} onClick={()=>run(async()=>{setCheck('Checking…');const r=await api('/api/mail/check');setCheck(r.ok?'Connection verified':'Connection failed — review SMTP settings.')})}>Check connection</Button>{check&&<span>{check}</span>}</div>
+      <form onSubmit={e=>{e.preventDefault();if(window.confirm('Send one sample email to '+testTo+'?'))run(async()=>{await api('/api/mail/test',{method:'POST',body:{to:testTo,kind:testKind}});say('Test email sent.')})}}><div className="hr-fields three"><Field label="Test recipient"><input type="email" required value={testTo} onChange={e=>setTestTo(e.target.value)}/></Field><Field label="Template"><select value={testKind} onChange={e=>setTestKind(e.target.value)}><option value="activity">Efficiency</option><option value="hours">Short hours</option></select></Field><div className="hr-align-end"><Button type="submit" disabled={busy}>Send test email</Button></div></div></form>
+    </Panel>
+    <TemplateEditor say={say} thresholds={draft}/>
+    <Panel title="Tracking integration" description="Current source: manual Hubstaff CSV or Excel import. The processing layer supports normalized daily records and tracking-system IDs. Live API integration is not enabled until your replacement tracker is ready."/>
+  </>
+}
+function Audit({say}){
+  const {data,loading,reload}=useRemote('/api/hr/audit',say);const [search,setSearch]=useState(''),[selected,setSelected]=useState(null);
+  const records=(data?.events||[]).filter(e=>!search||[e.actor,e.action,e.subject].join(' ').toLowerCase().includes(search.toLowerCase()));
+  return <Panel title="Recent audit activity" description="Latest 200 administrative changes. Delivery attempts are stored separately with each reminder." actions={<Button onClick={reload}>Refresh</Button>}>
+    <Field label="Search audit log"><input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Actor, action or subject"/></Field>
+    <Table headers={['Time','Actor','Action','Subject','Details']} empty={!records.length?(loading?'Loading…':'No audit entries yet.'):null}>{records.map(r=><tr key={r._id}><td>{fmtWhen(r.at)}</td><td>{r.actor}</td><td>{r.action}</td><td>{r.subject}</td><td><Button onClick={()=>setSelected(r)}>View</Button></td></tr>)}</Table>
+    {selected&&<Dialog title="Audit details" onClose={()=>setSelected(null)}><p>{selected.action} · {selected.subject}</p><pre className="hr-audit-data">{JSON.stringify(selected.details||{},null,2)}</pre></Dialog>}
+  </Panel>
 }

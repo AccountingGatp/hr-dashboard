@@ -68,6 +68,11 @@ const SettingSchema = new mongoose.Schema(
     key: { type: String, default: 'global', unique: true },
     activityThreshold: { type: Number, default: 40 }, // percent
     hoursThreshold: { type: Number, default: 8.5 }, // hours
+    emailsEnabled: { type: Boolean, default: true },
+    activityEmailsEnabled: { type: Boolean, default: true },
+    hoursEmailsEnabled: { type: Boolean, default: true },
+    workdays: { type: [Number], default: [0,1,2,3,4,5,6] },
+    holidays: { type: [{ _id: false, date: String, note: String }], default: [] },
     ccEmails: { type: String, default: '' }, // comma separated, optional
     templates: {
       activity: { type: TemplateSchema, default: () => DEFAULTS.activity },

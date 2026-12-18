@@ -7,6 +7,8 @@ const Report = require('./src/models/Report');
 const Setting = require('./src/models/Setting');
 const Admin = require('./src/models/Admin');
 const LoginAttempt = require('./src/models/LoginAttempt');
+const AuditEvent = require('./src/models/AuditEvent');
+const ReportRevision = require('./src/models/ReportRevision');
 const { smtpConfigured } = require('./src/lib/mailer');
 const { requireLogin, currentUser, ensureAdmin, authConfigError } = require('./src/lib/auth');
 
@@ -35,7 +37,7 @@ async function prepare() {
   if (!state.connected) return false;
   if (!initialized) {
     initialized = (async () => {
-      await Promise.all([Admin.init(), Employee.init(), Report.init(), Setting.init(), LoginAttempt.init()]);
+      await Promise.all([Admin.init(), Employee.init(), Report.init(), Setting.init(), LoginAttempt.init(), AuditEvent.init(), ReportRevision.init()]);
       await ensureAdmin();
     })().catch((err) => {
       initialized = null;
@@ -75,6 +77,7 @@ app.get('/api/status', async (req, res) => {
 });
 app.use('/api/auth', require('./src/routes/auth'));
 app.use('/api', requireLogin());
+app.use('/api/hr', require('./src/routes/hr'));
 app.use('/api/employees', require('./src/routes/employees'));
 app.use('/api', require('./src/routes/report'));
 app.use('/api/mail', require('./src/routes/mail'));

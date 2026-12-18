@@ -15,6 +15,13 @@ const mongoose = require('mongoose');
 const RowSchema = new mongoose.Schema(
   {
     name: { type: String, required: true },
+    sourceName: { type: String, default: '' },
+    employeeId: { type: String, default: '' },
+    policy: { type: mongoose.Schema.Types.Mixed, default: undefined },
+    dataIssues: { type: [String], default: [] },
+    mailEvents: { type: [mongoose.Schema.Types.Mixed], default: [] },
+    followups: { type: mongoose.Schema.Types.Mixed, default: undefined },
+    skips: { type: mongoose.Schema.Types.Mixed, default: undefined },
     timeText: { type: String, default: '' }, // e.g. "8:11:22"
     hours: { type: Number, default: 0 }, // e.g. 8.19
     activity: { type: Number, default: 0 }, // percent, e.g. 34
@@ -41,6 +48,9 @@ const ReportSchema = new mongoose.Schema(
     sourceFile: { type: String, default: '' },
     rows: { type: [RowSchema], default: [] },
     uploadedAt: { type: Date, default: Date.now },
+    source: { type: String, default: 'file' },
+    archivedAt: { type: Date, default: null },
+    finalized: { type: Boolean, default: true },
   },
   { timestamps: true }
 );

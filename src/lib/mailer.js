@@ -130,9 +130,9 @@ async function sendEmail({ to, cc, subject, text, html }) {
   const from = process.env.MAIL_FROM || process.env.SMTP_USER;
   const info = await getTransporter().sendMail({ from, to, cc: cc || undefined, subject, text, html });
   if (!Array.isArray(info.accepted) || !info.accepted.some((address) => String(address).toLowerCase() === String(to).toLowerCase())) {
-    throw Object.assign(new Error('The intended recipient was not accepted by SMTP.'), { code: 'EENVELOPE' });
+    throw Object.assign(new Error('The intended recipient was not accepted by SMTP.'), { code: info.accepted?.length ? 'EPARTIAL' : 'EENVELOPE' });
   }
-  return info.messageId;
+  return {messageId:info.messageId,accepted:info.accepted||[],rejected:info.rejected||[]};
 }
 
 module.exports = { buildEmail, sendEmail, verifySmtp, smtpConfigured, prettyDate, cleanName };

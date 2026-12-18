@@ -64,6 +64,7 @@ test('Mail claims prevent concurrent duplicates and retain uncertain delivery st
     const query = filter.rows.$elemMatch;
     for (const [key,value] of Object.entries(query)) {
       if(key==='$or') continue;
+      if(value && '$exists' in Object(value)) { if ((row[key]!==undefined)!==value.$exists) return {matchedCount:0};continue; }
       if(value && '$in' in Object(value)) { if (!value.$in.includes(row[key])) return {matchedCount:0}; }
       else if(value && '$ne' in Object(value)) { if(row[key]===value.$ne) return {matchedCount:0}; }
       else if(row[key]!==value) return {matchedCount:0};

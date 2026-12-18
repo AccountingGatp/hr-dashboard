@@ -1,6 +1,6 @@
-# Hubstaff Efficiency Mailer — Vercel edition (1.1.0)
+# Aetius HR Dashboard — Vercel edition (1.2.0)
 
-Existing React / Express / MongoDB Atlas HR application, prepared for private GitHub deployment. Current dashboard, uploads, date history, employee exclusions, templates, review and manual reminder sending are retained. No automatic scheduled messages are enabled.
+Existing React / Express / MongoDB Atlas HR application, prepared for private GitHub deployment. Includes the HR workspace, employee directory, reviewed imports, calendar, reminder centre, reports, follow-ups, and audit log. No automatic scheduled messages are enabled.
 
 ## Deploy via GitHub and Vercel
 
@@ -49,14 +49,14 @@ If you connect to the same existing Atlas database, no migration is needed: the 
 For a new database or if the original roster was not previously loaded:
 - Locally, extract the original RAR and copy its `seed/initial-members.csv` into the new project's `seed/` folder; never commit it.
 - Create a local private .env based on .env.example (gitignored) targeting the intended database; run `npm ci`, then `node seed-now.js`. The script adds missing people and fills blank email addresses. Add `--flags` only if you want to overwrite existing exclusion settings using the CSV. This is a one-time admin operation; do not run it on the serverless runtime.
-- HR can also add employees and email addresses through the Team list and reports upload, which creates missing names with blank email addresses.
-- Optional local historical import: `node import-history.js path/to/report.xlsx`. Existing dates are skipped unless --overwrite is explicitly passed; do not run imports while HR sends mail. Corrected reports retain prior mail records for matching names.
+- HR can add or update employees in Employees. Unmatched import names become pending verification, with no email permissions until HR verifies and activates them.
+- Historical imports now use the same reviewed Import reports flow as daily files. The former direct CLI overwrite has been disabled to prevent unreviewed replacements.
 
 ## Uploads and sending
 
 - CSV, XLS and XLSX uploads are parsed in memory, not in a deployment directory. Maximum upload size: 4 MiB. For larger multi-day exports, split by date into smaller files. Upload only trusted Hubstaff exports. The parsed daily records, not the uploaded files, are stored in MongoDB.
-- Each bulk send is split into small sequential requests. Every reminder is claimed atomically in the database and its status saved immediately. Normal retries/concurrent sends will skip an already-sent or claimed reminder. Explicit individual resend is still supported after review. A corrected re-upload preserves sent statuses and refuses to remove previously emailed names.
-- SMTP and MongoDB do not provide a shared atomic transaction. If a request terminates after an SMTP attempt, the record is deliberately marked as requiring verification rather than automatically retrying. IT should verify delivery with the sender/recipient or provider logs before clearing the corresponding activityMailClaim or hoursMailClaim field on that report row in MongoDB. If delivery was confirmed, set the corresponding MailSent=true, MailSentAt=actual time, clear MailError and MailClaim, and set mailSent/mailSentAt. Otherwise clear the claim/error only after confirming no delivery. Never clear claims while a send is still running. The UI shows the verification message and blocks re-send/replacement until resolved.
+- Each bulk send is split into small sequential requests. Every reminder is claimed atomically in the database and its status saved immediately. Normal retries/concurrent sends will skip an already-sent or claimed reminder. Previously sent reminders cannot be resent through the normal queue; a confirmed failed reminder can be reviewed and retried. A corrected re-upload requires a signed preview, merges omitted rows, preserves sent statuses and follow-ups, and saves the prior report version before updating. It also rejects concurrent changes.
+- SMTP and MongoDB do not provide a shared atomic transaction. If a request terminates after an SMTP attempt, the record is deliberately marked as requiring verification rather than automatically retrying. HR must verify deliveries against provider logs or the sent mailbox in Email centre > Verify. The UI waits at least ten minutes before allowing resolution, records the outcome and evidence, and does not retry uncertain sends automatically. Never clear a claim while a send is still running.
 - A known SMTP rejection releases the claim and can be retried after correcting the email settings. Use Rules & email > SMTP test before employees are mailed.
 - The app is intended for authorized HR users. Passwords are hashed; sessions use an HTTPS-only signed cookie in production. Use your company's access policies, manage the single configured HR login securely, and do not share employee report links with unauthorized personnel.
 
@@ -70,3 +70,17 @@ npm test
 npm start
 ```
 Make a private .env from the template for local use (never commit). Visit http://localhost:4000. For offline tests no live database or email password is necessary. Test coverage includes XLS/CSV/XLSX parsing, employee exclusions, two independent email queues, concurrent send claims, delivery uncertainty, corrected upload preservation, stable sessions, protected endpoints, local HTTP uploads and logout. Mock services are used; the production Atlas/SMTP connectivity must be verified after deployment.
+
+
+## HR workspace 1.2
+
+- Existing MongoDB collections remain compatible. Existing employee records lacking a status are treated as active. New unmatched imports become pending. No employee or report is permanently deleted through the app; deactivation and archival retain history.
+- Configure the actual working weekdays and company holidays in Leave & holidays. All weekdays initially remain enabled to preserve the earlier reporting behaviour. Full-day leave blocks reminders; half-day leave adjusts hours, not the activity standard. The leaving date means the first non-working date.
+- Global and per-type email switches and employee preferences are enforced on the backend. A draft, incomplete/current day, missing or invalid data, pending/inactive employee or archived report cannot be emailed. No scheduled sending, inbox synchronization or disciplinary action is enabled.
+- Upload preview is mandatory. CSV numbers use decimal hours and percentage points by default; select explicit fractions if needed. Excel cells with duration and percentage formats are interpreted using their formats. Date formats are explicit, impossible dates rejected, multiple source names matched to one employee require review. Corrected uploads merge instead of dropping omitted rows. If a multi-date commit encounters a concurrent update, the result lists each saved/unsaved date; re-preview the unsaved dates.
+- New imported rows store policy snapshots. Existing records created before this release lack historical threshold values, so they are labeled as legacy/current-rule evaluations; original measurements and sent status remain intact. Explicit calendar corrections may affect the daily evaluation. Historical missing-employee analysis is available when joining dates are recorded.
+- Email approvals are tied to the recipient, work date, exact subject/body/CC and report upload version; eligibility is checked again immediately before claiming each message. SMTP acceptance is not proof of inbox delivery. Delivery attempts preserve recipient, message, provider message ID, outcome, actor and timestamp where available. Older sent records only retain their original status/date. Email delivery claims prevent normal duplicate sends. A reminder already in flight may finish if the global switch is turned off.
+- Email responses and resolutions are recorded manually in Follow-ups, with 24-hour overdue tracking. Audit events record administrative actions; the report revisions and embedded mail events are authoritative, while secondary audit entries are best effort if the database becomes unavailable.
+- Reports support date/department/manager/TL and review-status filters with XLSX export; export files larger than 4 MiB need a smaller date range. Follow-up reports are paginated.
+- Future tracker integration: `src/lib/ingest.js` provides the common normalized row validation and matching layer (`normalizeDays`), with tracker IDs in employee profiles. No unauthenticated ingestion route, API secret or scheduled sync is enabled. Add a separately authenticated adapter after the tracker API contract is available. The ingestion adapter must pass ISO date, employee ID or external tracking ID, decimal hours, and percent activity. Use the same preview/commit path and data protection rules.
+- Single configured admin login is unchanged. No new environment variables are required.

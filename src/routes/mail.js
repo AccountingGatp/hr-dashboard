@@ -2,6 +2,8 @@ const express = require('express');
 const { deliverOne } = require('../lib/mailDelivery');
 const { buildDashboard } = require('../lib/evaluate');
 const { buildEmail, sendEmail, verifySmtp, smtpConfigured } = require('../lib/mailer');
+const {validDate}=require('../lib/policy');
+const {issue,read,digest}=require('../lib/approval');
 
 const router = express.Router();
 
@@ -31,7 +33,7 @@ function collect({ rows, thresholds, templates, report }, { kind, names, resend 
       const sendable = k === 'activity' ? r.sendableActivity : r.sendableHours;
       const sent = k === 'activity' ? r.activityMailSent : r.hoursMailSent;
       if (!sendable) continue;
-      if (sent && !resend) continue;
+      if (sent) continue;
       out.push({
         name: r.name,
         displayName: r.displayName || r.name,
@@ -46,8 +48,8 @@ function collect({ rows, thresholds, templates, report }, { kind, names, resend 
           timeText: r.timeText,
           // Template chosen by kind. Never "both".
           reason: k,
-          activityThreshold: thresholds.activityThreshold,
-          hoursThreshold: thresholds.hoursThreshold,
+          activityThreshold: r.activityThreshold ?? thresholds.activityThreshold,
+          hoursThreshold: r.hoursThreshold ?? thresholds.hoursThreshold,
           reportDate: report && report.reportDate,
           templates,
         }),
@@ -58,22 +60,16 @@ function collect({ rows, thresholds, templates, report }, { kind, names, resend 
 }
 
 /** Exact text of every email that would go out, without sending anything. */
-router.get('/preview', async (req, res, next) => {
-  try {
-    const dash = await buildDashboard(dateParam(req.query.date));
-    const previews = collect(dash, {
-      kind: req.query.kind,
-      names: req.query.names ? String(req.query.names).split(',') : null,
-      resend: String(req.query.resend || '') === '1',
-    });
-    res.json({
-      previews,
-      cc: dash.thresholds.ccEmails,
-      kind: KINDS.includes(req.query.kind) ? req.query.kind : 'all',
-    });
-  } catch (err) {
-    next(err);
-  }
+function approvalFingerprint(dash,target){
+  return digest({report:dash.report?.id,uploadedAt:dash.report?.uploadedAt,date:dash.report?.reportDate,
+    name:target.name,kind:target.kind,email:target.email,subject:target.subject,text:target.text,cc:dash.thresholds.ccEmails||''});
+}
+router.post('/preview',async(req,res)=>{
+  const {date,kind,names}=req.body||{};
+  if(!validDate(date)||!KINDS.includes(kind)||!Array.isArray(names)||!names.length||names.length>1000)return res.status(400).json({error:'Select a report date, email type and recipients.'});
+  const dash=await buildDashboard(date);
+  const previews=collect(dash,{kind,names,resend:false}).map(p=>({...p,approval:issue('mail',{actor:req.user,date,kind,name:p.name,fingerprint:approvalFingerprint(dash,p)})}));
+  res.json({previews,cc:dash.thresholds.ccEmails,kind,date});
 });
 
 /** Check the Google app password / SMTP host actually work. */
@@ -113,44 +109,30 @@ router.post('/test', async (req, res, next) => {
  *     resend: true,                 optional — send again even if already sent
  *     date: 'YYYY-MM-DD' }          optional — an older day
  */
-router.post('/send', async (req, res, next) => {
-  try {
-    const kind = req.body.kind;
-    if (kind !== undefined && kind !== null && !KINDS.includes(kind)) {
-      return res.status(400).json({ error: 'Unknown mail type "' + kind + '".' });
+router.post('/send',async(req,res)=>{
+  const {date,kind,approvals}=req.body||{};
+  if(!validDate(date)||!KINDS.includes(kind)||!Array.isArray(approvals)||!approvals.length||approvals.length>4)
+    return res.status(400).json({error:'Approve 1–4 reviewed emails for an explicit work date.'});
+  if(!smtpConfigured())return res.status(503).json({error:'Email is not configured. Ask IT to configure SMTP.'});
+  const sent=[],failed=[],skipped=[];
+  for(const token of approvals){
+    const approved=read('mail',token);
+    if(!approved||approved.actor!==req.user||approved.date!==date||approved.kind!==kind){
+      skipped.push({error:'Email approval expired or invalid. Preview again.'});continue;
     }
-    if (req.body.names !== undefined && (!Array.isArray(req.body.names) || !req.body.names.length)) return res.status(400).json({error:'Select at least one person.'});
-    const resend = req.body.resend === true;
-    if (resend && (!kind || req.body.names?.length !== 1)) return res.status(400).json({error:'Review and resend only one specific reminder at a time.'});
-    if (req.body.expectedSentAt && Number.isNaN(new Date(req.body.expectedSentAt).getTime())) return res.status(400).json({error:'Invalid previous send timestamp.'});
-    const date = dateParam(req.body.date);
-    const dash = await buildDashboard(date);
-    if (!dash.report) return res.status(400).json({ error: 'Upload a Hubstaff report first.' });
-
-    if (!smtpConfigured()) return res.status(503).json({error:'Email is not configured. Ask IT to set the SMTP variables.'});
-    const targets = collect(dash, { kind, names: req.body.names, resend });
-
-    if (!targets.length) {
-      return res.json({ sent: [], failed: [], skipped: [], kind: kind || 'all', dashboard: dash });
+    // Re-read live rules, recipient, template, report version and delivery state
+    // for each individual reminder, not just once at the start of a long batch.
+    const dash=await buildDashboard(date);
+    const t=collect(dash,{kind,names:[approved.name]}).find(p=>p.name===approved.name);
+    if(!t||approvalFingerprint(dash,t)!==approved.fingerprint){
+      skipped.push({name:approved.name,error:'Email eligibility or content changed. Preview again.'});continue;
     }
-
-    if (targets.length > 4) return res.status(400).json({ error: 'Send a maximum of four emails per request. Refresh the dashboard and use the bulk send button.' });
-    const sent = [], failed = [], skipped = [];
-    for (const t of targets) {
-      const result = await deliverOne(dash.report, t, dash.thresholds.ccEmails || undefined, resend, req.body.expectedSentAt);
-      const entry = { name: t.name, email: t.email, kind: t.kind };
-      if (result.status === 'sent') sent.push(entry);
-      else if (result.status === 'skipped') skipped.push({ ...entry, error: result.error });
-      else failed.push({ ...entry, error: result.error });
-    }
-    res.json({ sent, failed, skipped, kind: kind || 'all', dashboard: await buildDashboard(date) });
-  } catch (err) {
-    next(err);
+    const result=await deliverOne(dash.report,t,dash.thresholds.ccEmails||undefined,false,null,req.user);
+    const entry={name:t.name,email:t.email,kind};
+    if(result.status==='sent')sent.push(entry);
+    else if(result.status==='skipped')skipped.push({...entry,error:result.error});
+    else failed.push({...entry,error:result.error});
   }
+  res.json({sent,failed,skipped,kind,dashboard:await buildDashboard(date)});
 });
-
-function dateParam(value) {
-  return /^\d{4}-\d{2}-\d{2}$/.test(String(value || '')) ? value : undefined;
-}
-
 module.exports = router;
