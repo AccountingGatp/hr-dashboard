@@ -5,6 +5,7 @@ const Employee = require('../models/Employee');
 const Report = require('../models/Report');
 const Setting = require('../models/Setting');
 const {preview,commit}=require('../lib/ingest');
+const trackerImport=require('../lib/trackerImport');
 const {validDate,isEmail,validMeasure}=require('../lib/policy');
 const {audit}=require('../lib/audit');
 const { saveReport, noClaims } = require('../lib/saveReport');
@@ -58,6 +59,9 @@ router.get('/member/:name/history', async (req, res, next) => {
  * Upload a Hubstaff report. Saved under its own date, so history builds up.
  * Uploading the same date again replaces just that day.
  */
+// Both routes are behind the existing HR authentication middleware.
+router.post('/tracker/preview',async(req,res)=>res.json(await trackerImport.preview(req.body.date,req.user)));
+router.post('/tracker/commit',async(req,res)=>res.json(await trackerImport.commit(req.body.token,req.user)));
 router.post('/upload/preview',upload.single('file'),async(req,res)=>{
   if(!req.file)return res.status(400).json({error:'Choose a file first.'});
   res.json(await preview(req.file,req.body,req.user));

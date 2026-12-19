@@ -72,6 +72,7 @@ app.get('/api/status', async (req, res) => {
     user, ok: Boolean(ready && smtpConfigured()), db,
     smtp: { configured: Boolean(user && smtpConfigured()), host: user ? process.env.SMTP_HOST || '' : '', user: user ? process.env.SMTP_USER || '' : '' },
     mailFrom: user ? process.env.MAIL_FROM || process.env.SMTP_USER || '' : '',
+    trackerConfigured: Boolean(user && process.env.GATP_TRACKER_READ_URL),
     missingEnv: missing, employees, version: require('./package.json').version,
   });
 });

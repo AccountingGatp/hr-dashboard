@@ -63,6 +63,7 @@ test('HTTP smoke test: app assets, protected routes, login, isolated upload and 
     res=await fetch(base+'/app.js');assert.equal(res.status,200);
     res=await fetch(base+'/api/status');assert.equal(res.status,200);const status=await res.json();assert.equal(status.user,null);assert.equal(status.smtp.user,'');assert.equal(status.mailFrom,'');assert.match(res.headers.get('cache-control'),/no-store/);
     assert.equal((await fetch(base+'/api/dashboard')).status,401);
+    for(const route of ['preview','commit'])assert.equal((await fetch(base+'/api/tracker/'+route,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})).status,401);
     assert.equal((await fetch(base+'/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json',Origin:'https://wrong.example'},body:'{}'})).status,403);
     const login=async(password)=>fetch(base+'/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:admin.username,password})});
     assert.equal((await login('wrong')).status,401);

@@ -84,3 +84,13 @@ Make a private .env from the template for local use (never commit). Visit http:/
 - Reports support date/department/manager/TL and review-status filters with XLSX export; export files larger than 4 MiB need a smaller date range. Follow-up reports are paginated.
 - Future tracker integration: `src/lib/ingest.js` provides the common normalized row validation and matching layer (`normalizeDays`), with tracker IDs in employee profiles. No unauthenticated ingestion route, API secret or scheduled sync is enabled. Add a separately authenticated adapter after the tracker API contract is available. The ingestion adapter must pass ISO date, employee ID or external tracking ID, decimal hours, and percent activity. Use the same preview/commit path and data protection rules.
 - Single configured admin login is unchanged. No new environment variables are required.
+
+## Manual GATP Time Tracker integration (1.3.0)
+
+HR Dashboard and tracker remain separate applications and databases. On Dashboard, select the report date and click **Fetch from GATP Tracker**; the same operation is available under Import reports. Review the retrieved metrics and click **Save as draft**. Mark a completed, reviewed date finalized in Reports & history. No scheduled job or email is triggered by the fetch.
+
+- The server-only `GATP_TRACKER_READ_URL` must be configured in the production HR Vercel project as a sensitive variable. It uses a dedicated PostgreSQL integration login (not the tracker owner password or service-role key). If the pooler requires a custom CA, configure `GATP_TRACKER_CA` with the project certificate. TLS certificate and hostname verification remain enabled.
+- `integration/hr-tracker-daily.sql` defines the read-only aggregate. `integration/hr-tracker-reader.sql` defines the private, restricted database function; a separately authorized `gatp_hr_reader` login is needed. No raw table grants, no new public endpoint, no change to Google sign-in or platform verification.
+- One report date uses Asia/Kolkata boundaries. Manual and retained idle time count at zero activity; discarded idle is absent. Open, incomplete, and overlapping tracker data are flagged. Only employees with tracked time are returned. A missing person is not a zero-hours measurement.
+- Matching is by unique company email or consistent tracker UUID. Correct unmatched or conflicting accounts in Employees, then fetch again; no automatic roster changes.
+- Hubstaff/file dates and tracker dates are deliberately not mixed or replaced by each other. Refreshes of tracker dates preserve revisions and email history. A draft cannot send reminders. The historical import remains available.

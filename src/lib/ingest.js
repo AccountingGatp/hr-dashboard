@@ -64,6 +64,7 @@ async function prepare(file,opts) {
     const previous=await Report.findOne({reportDate:day.reportDate}).lean();
     const incoming=new Set(day.rows.map(r=>r.employeeId||key(r.name)));
     const retained=(previous?.rows||[]).filter(r=>!incoming.has(r.employeeId||String(lookup.find(r)?._id||key(r.name))));
+    if(previous?.source==='gatp_tracker')throw fail('This date is supplied by GATP Time Tracker. Use Fetch from GATP Tracker to update it.',409);
     if(previous?.archivedAt)throw fail('Restore archived report '+day.reportDate+' before importing.',409);
     if(previous?.rows.some(r=>r.activityMailClaim||r.hoursMailClaim))throw fail('Resolve uncertain or in-progress emails for '+day.reportDate+' first.',409);
     compare.push({date:day.reportDate,version:version(previous),existing:previous?.rows.length||0,incoming:day.rows.length,retained:retained.map(r=>r.name),invalid:day.rows.filter(r=>r.dataIssues.length).length,
