@@ -45,6 +45,7 @@ const fmtDate = (iso) => {
     : d.toLocaleDateString('en-GB', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' });
 };
 const fmtWhen = (v) => (v ? new Date(v).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' }) : '');
+const fmtTrackerWhen = v => v ? new Date(v).toLocaleString('en-GB', {dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Kolkata'})+' IST' : '';
 const firstName = (n) => String(n || '').trim().split(/\s+/)[0];
 
 function LoginScreen({ expired, onSignedIn }) {
@@ -327,7 +328,7 @@ export default function App(){
       <div className="hr-sidebar-foot"><span className="hr-connection"><i className={status.db?.connected?'online':''}/>{status.db?.connected?'Database connected':'Connection unavailable'}</span><span className="hr-user">{status.user}</span><button onClick={logout}>Sign out ↗</button></div>
     </aside>
     <main className="hr-main"><header className="hr-topbar"><div><div className="hr-breadcrumb">Aetius HR / {pages.find(p=>p[0]===page)?.[1]}</div><h1>{pages.find(p=>p[0]===page)?.[1]}</h1></div><div className="hr-top-actions">{current?.thresholds?.emailsEnabled===false?<Chip value="Paused"/>:<span className="hr-manual"><i/>Manual email approval</span>}<Button onClick={()=>refresh()}>↻ Refresh</Button></div></header>
-      {(page==='dashboard'||page==='email')&&<div className="hr-datebar"><DateControl date={date||today()} setDate={setDate} dates={dash?.availableDates||[]}/><span className="hr-muted">{loading?'Refreshing…':current?.report?'Report: '+fmtDate(date):'No saved report for this date'}</span>{page==='dashboard'&&<TrackerFetch key={date} configured={status.trackerConfigured} date={date||today()} say={say} go={go} onSaved={d=>{setDate(d);refresh(d)}}/>}</div>}
+      {(page==='dashboard'||page==='email')&&<div className="hr-datebar"><DateControl date={date||today()} setDate={setDate} dates={dash?.availableDates||[]}/><span className="hr-muted">{loading?'Refreshing…':current?.report?'Report: '+fmtDate(date):'No saved report for this date'}</span>{page==='dashboard'&&<TrackerFetch key={date} configured={status.trackerConfigured} savedTracker={current?.report?.source==='gatp_tracker'} date={date||today()} say={say} go={go} onSaved={d=>{setDate(d);refresh(d)}}/>}</div>}
       {page==='dashboard'&&<Dashboard dash={current} date={date} employees={employees} loading={loading} go={go}/>}
       {page==='import'&&<ImportReports trackerConfigured={status.trackerConfigured} say={say} onSaved={d=>{setDate(d);refresh(d)}} go={go}/>}
       {page==='employees'&&<Employees employees={employees} say={say} refresh={refresh}/>}
@@ -347,6 +348,7 @@ function Dashboard({dash,date,employees,loading,go}){
   const cards=[['Active employees',dash?.roster?.active??0,'people',''],['Reported',s.members??0,'reported',''],['Below standard',s.flagged??0,'flagged','flag'],['Missing / invalid data',s.missingData??0,'missing','flag'],['On leave',s.leave??0,'exception',''],['Pending emails',(s.activityPending||0)+(s.hoursPending||0),'pending',''],['Emails sent',(s.activitySent||0)+(s.hoursSent||0),'sent','ok'],['Verification required',s.verificationRequired??0,'verification','bad']];
   return <>
     {!dash?.report&&<div className="hr-notice"><div><strong>No report saved for {fmtDate(date)}</strong><div>Fetch tracker data or upload a previous Hubstaff report. Missing data never triggers an automatic reminder.</div></div><Button variant="primary" onClick={()=>go('import')}>Import report</Button></div>}
+    {dash?.report?.source==='gatp_tracker'&&<p className="hr-muted">GATP Tracker · Latest saved fetch: {fmtTrackerWhen(dash.report.trackerFetchedAt||dash.report.uploadedAt)}</p>}
     {dash?.report&&(dash.report.finalized===false||dash.report.archivedAt)&&<div className="hr-notice">{dash.report.archivedAt?'This report is archived. Emails are blocked.':'This report is a draft. Emails are blocked.'}</div>}
     <div className="hr-metrics">{cards.map(([label,value,type,color])=><button key={label} className={'hr-metric '+color} onClick={()=>type==='people'?go('employees'):type==='pending'||type==='verification'?go('email'):setFilters(f=>({...f,status:['flagged','missing','exception','sent'].includes(type)?type:''}))}><span>{label}</span><strong>{value}</strong><small>{type==='pending'?'Review & approve':type==='verification'?'Check delivery':type==='people'?'View roster':'View records'} ↗</small></button>)}</div>
     <div className="hr-two">
@@ -360,16 +362,17 @@ function Dashboard({dash,date,employees,loading,go}){
     </Panel>
   </>
 }
-function TrackerFetch({date,say,go,onSaved,configured}){
+function TrackerFetch({date,say,go,onSaved,configured,savedTracker=false}){
   const [preview,setPreview]=useState(null),[open,setOpen]=useState(false);
   const [busy,run]=useTask(say);
   async function retrieve(){setPreview(null);const result=await api('/api/tracker/preview',{method:'POST',body:{date}});setPreview(result);setOpen(true)}
-  async function save(){const result=await api('/api/tracker/commit',{method:'POST',body:{token:preview.token}});setOpen(false);setPreview(null);onSaved(result.date);say(result.count+' tracker records saved as a draft.');go('dashboard',result.date)}
+  async function save(){const result=await api('/api/tracker/commit',{method:'POST',body:{token:preview.token}});setOpen(false);setPreview(null);onSaved(result.date);say(result.replaced?'Latest tracker data replaced the earlier report. '+result.count+' records saved.':result.count+' tracker records saved as a draft.');go('dashboard',result.date)}
   return <>
-    <Button variant="primary" disabled={busy||!date||!configured} title={!configured?'Tracker connection awaits configuration':undefined} onClick={()=>run(retrieve)}>{busy?'Fetching…':'Fetch from GATP Tracker'}</Button>
-    {open&&preview&&<Dialog title={'GATP Tracker · '+fmtDate(preview.date)} busy={busy} onClose={()=>setOpen(false)} footer={<><Button disabled={busy} onClick={()=>setOpen(false)}>Cancel</Button><Button variant="primary" disabled={busy||!preview.token} onClick={()=>run(save)}>Save as draft</Button></>}>
+    <Button variant="primary" disabled={busy||!date||!configured} title={!configured?'Tracker connection awaits configuration':undefined} onClick={()=>run(retrieve)}>{busy?'Fetching…':savedTracker?'Refresh from GATP Tracker':'Fetch from GATP Tracker'}</Button>
+    {open&&preview&&<Dialog title={'GATP Tracker · '+fmtDate(preview.date)} busy={busy} onClose={()=>setOpen(false)} footer={<><Button disabled={busy} onClick={()=>setOpen(false)}>Cancel</Button><Button variant="primary" disabled={busy||!preview.token} onClick={()=>run(save)}>{preview.replacing?'Replace with latest data':'Save as draft'}</Button></>}>
       <p className="hr-muted">Review the retrieved hours and activity. Existing email history is preserved; no reminders are sent.</p>
-      {preview.existing>0&&<p className="hr-notice">This refresh will update the existing tracker report and retain its prior revision.</p>}
+      <p className="hr-muted">Fetched: {fmtTrackerWhen(preview.fetchedAt)}</p>
+      {preview.replacing&&<div className="hr-notice"><strong>Replace this date’s tracker report</strong><p>Previous fetch: {fmtTrackerWhen(preview.previousFetchedAt)||'Not available'}.</p><p>The latest totals will replace the earlier totals, not be added to them. Other dates, prior versions and email history remain unchanged.</p></div>}
       {preview.unmatched.length>0&&<><p className="hr-notice">Match these tracker accounts in Employees by company email or tracking ID before saving.</p><Table headers={['Tracker employee','Company email','Tracker ID']}>{preview.unmatched.map(r=><tr key={r.trackerId}><td>{r.name}</td><td>{r.email}</td><td style={{overflowWrap:'anywhere'}}>{r.trackerId}</td></tr>)}</Table><Button disabled={busy} onClick={()=>{setOpen(false);go('employees')}}>Open employees</Button></>}
       <Table headers={['Employee','Hours','Activity','Inactive time','Review']} empty={!preview.rows.length?'No matched tracking records for this date.':null}>{preview.rows.map(r=><tr key={r.employeeId}><td>{r.name}</td><td>{hrs(r.hours)}</td><td>{r.activity==null?'—':r.activity+'%'}</td><td>{hrs(r.inactiveSeconds/3600)}</td><td>{r.dataIssues?.length?<span className="hr-negative">{r.dataIssues.join('; ')}</span>:'Valid'}</td></tr>)}</Table>
       {preview.missing.length>0&&<p className="hr-notice">Missing expected employees: {preview.missing.join(', ')}. Missing data is not treated as zero hours.</p>}

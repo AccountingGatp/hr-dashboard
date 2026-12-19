@@ -42,7 +42,7 @@ async function buildDashboard(date) {
   const rows=reportRows(report,employees,settings,selectedDate);
   const thresholds={activityThreshold:settings.activityThreshold,hoursThreshold:settings.hoursThreshold,ccEmails:settings.ccEmails||'',
     emailsEnabled:settings.emailsEnabled!==false,activityEmailsEnabled:settings.activityEmailsEnabled!==false,hoursEmailsEnabled:settings.hoursEmailsEnabled!==false};
-  return {report:report?{reportDate:report.reportDate,sourceFile:report.sourceFile,source:report.source||'file',uploadedAt:report.uploadedAt,updatedAt:report.updatedAt,
+  return {report:report?{reportDate:report.reportDate,sourceFile:report.sourceFile,source:report.source||'file',uploadedAt:report.uploadedAt,updatedAt:report.updatedAt,trackerFetchedAt:report.trackerFetchedAt||null,
       id:String(report._id),archivedAt:report.archivedAt||null,finalized:report.finalized!==false}:null,
     selectedDate,availableDates:dates.map(d=>d.reportDate),thresholds,templates:settings.templates?.toObject?settings.templates.toObject():settings.templates,
     rows,summary:summarize(rows),roster:{active:employees.filter(e=>(e.status||'active')==='active').length,inactive:employees.filter(e=>e.status==='inactive').length,pending:employees.filter(e=>e.status==='pending').length}};

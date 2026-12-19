@@ -43,3 +43,45 @@ test('connection only accepts restricted role and verified TLS; parameterized da
  try{const r=await fetchTracker(date,Client);assert.equal(r[0].tracked_seconds,28800);assert.equal(ended,true);}
  finally{if(old===undefined)delete process.env.GATP_TRACKER_READ_URL;else process.env.GATP_TRACKER_READ_URL=old;}
 });
+
+test('same-date refresh replaces the daily snapshot, preserves deliveries, rejects stale preview and retains other dates',async(t)=>{
+ const {preview,commit}=require('../src/lib/trackerImport');
+ const Report=require('../src/models/Report'),Revision=require('../src/models/ReportRevision'),Employee=require('../src/models/Employee'),Setting=require('../src/models/Setting'),Audit=require('../src/models/AuditEvent'),pg=require('pg');
+ const saved=new Map(),revisions=[],events=[];
+ const earlierDate='2026-12-17';
+ saved.set(earlierDate,{_id:'other',reportDate:earlierDate,source:'file',rows:[{name:'Unrelated',hours:4}],updatedAt:new Date('2026-12-17T12:00:00Z')});
+ const unrelated=structuredClone(saved.get(earlierDate));
+ let latest={...row,tracked_seconds:18000,measured_seconds:18000,active_seconds:9000,inactive_seconds:3600};
+ let tick=0;
+ const stamp=()=>new Date(1800000000000+(++tick)*1000);
+ const restoreEnv=Object.fromEntries(['GATP_TRACKER_READ_URL','SESSION_SECRET','GATP_TRACKER_CA'].map(k=>[k,process.env[k]]));
+ process.env.GATP_TRACKER_READ_URL='postgresql://gatp_hr_reader.test:example@aws-1-eu-west-1.pooler.supabase.com:6543/postgres';
+ process.env.SESSION_SECRET='offline-regression-test-secret';
+ process.env.GATP_TRACKER_CA='test-certificate';
+ t.after(()=>{for(const [k,v] of Object.entries(restoreEnv)){if(v===undefined)delete process.env[k];else process.env[k]=v;}});
+ const originalClient=pg.Client;t.after(()=>{pg.Client=originalClient});pg.Client=class {constructor(config){assert.equal(config.ssl.rejectUnauthorized,true);assert.equal(config.ssl.ca,'test-certificate')}async connect(){}async query(sql,args){assert.equal(sql,'select * from private.hr_tracker_daily_read($1::date)');assert.deepEqual(args,[date]);return {rows:[structuredClone(latest)]}}async end(){}};
+ t.mock.method(Employee,'find',()=>({sort:()=>({lean:async()=>[employee]})}));
+ t.mock.method(Setting,'load',async()=>settings);
+ t.mock.method(Report,'findOne',filter=>({lean:async()=>{const r=saved.get(filter.reportDate);return r?structuredClone(r):null}}));
+ t.mock.method(Report,'create',async changes=>{assert.ok(!saved.has(changes.reportDate));saved.set(changes.reportDate,{...structuredClone(changes),_id:'tracker-date',updatedAt:stamp()})});
+ t.mock.method(Report,'updateOne',async(filter,update)=>{const r=saved.get(date);assert.equal(filter._id,r._id);assert.deepEqual(filter.updatedAt,r.updatedAt);saved.set(date,{...r,...structuredClone(update.$set),updatedAt:stamp()});return {matchedCount:1}});
+ t.mock.method(Revision,'updateOne',async(_filter,update)=>{revisions.push(structuredClone(update.$setOnInsert));return {matchedCount:1}});
+ t.mock.method(Audit,'create',async event=>{events.push(event)});
+ const first=await preview(date,'admin');
+ assert.equal(first.replacing,false);assert.equal(first.rows[0].hours,5);
+ const firstSave=await commit(first.token,'admin');
+ assert.equal(firstSave.replaced,false);assert.equal(saved.get(date).rows.length,1);assert.equal(saved.get(date).rows[0].hours,5);assert.equal(saved.get(date).finalized,false);
+ // Simulate an independent HR delivery-history update before later fetches.
+ const prior=saved.get(date);prior.rows[0].activityMailSent=true;prior.rows[0].mailEvents=[{kind:'activity',sentAt:'2026-12-18T12:00:00Z'}];prior.updatedAt=stamp();
+ const stale=await preview(date,'admin');assert.equal(stale.replacing,true);
+ latest={...row,tracked_seconds:21600,measured_seconds:21600,active_seconds:12960,inactive_seconds:3600};
+ const second=await preview(date,'admin');
+ assert.equal(second.rows[0].hours,6);assert.equal(second.rows[0].activity,60);
+ assert.equal(new Date(second.previousFetchedAt).toISOString(),first.fetchedAt);
+ const secondSave=await commit(second.token,'admin');
+ assert.equal(secondSave.replaced,true);
+ const current=saved.get(date);assert.equal(current.rows.length,1);assert.equal(current.rows[0].hours,6);assert.equal(current.rows[0].activity,60);assert.equal(current.rows[0].activityMailSent,true);assert.equal(current.rows[0].mailEvents.length,1);assert.equal(current.trackerFetchedAt.toISOString(),second.fetchedAt);
+ assert.equal(revisions.length,1);assert.equal(revisions[0].report.rows[0].hours,5);assert.equal(revisions[0].report.rows[0].activityMailSent,true);
+ assert.deepEqual(saved.get(earlierDate),unrelated);
+ await assert.rejects(commit(stale.token,'admin'),/report has changed/i);assert.equal(saved.get(date).rows[0].hours,6);assert.equal(events.length,2);
+});

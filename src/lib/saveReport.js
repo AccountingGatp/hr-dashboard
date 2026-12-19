@@ -33,7 +33,7 @@ async function saveReport(reportDate,sourceFile,newRows,options={}) {
   const omitted=(previous?.rows||[]).filter(r=>!matched.has(r));
   if(options.merge)rows.push(...omitted);
   else if(omitted.some(r=>r.mailSent||r.activityMailSent||r.hoursMailSent||r.mailEvents?.length))throw conflict('The replacement for '+reportDate+' omits a person already emailed. Upload the complete corrected report to preserve delivery history.');
-  const changes={reportDate,sourceFile,rows,uploadedAt:new Date(),source:options.source||'file',finalized:options.finalized!==false};
+  const changes={reportDate,sourceFile,rows,uploadedAt:new Date(),source:options.source||'file',finalized:options.finalized!==false,trackerFetchedAt:options.trackerFetchedAt?new Date(options.trackerFetchedAt):null};
   if(previous){
     if(options.protectHistory) {
       // Snapshot before the compare-and-swap; a racing mutation can only cause a

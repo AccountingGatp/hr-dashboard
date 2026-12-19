@@ -75,9 +75,9 @@ async function preview(date,actor) {
   validateDate(date);
   const previous=await Report.findOne({reportDate:date}).lean();checkPrevious(previous);
   const [raw,employees,settings]=await Promise.all([fetchTracker(date),Employee.find().sort({name:1}).lean(),Setting.load()]);
-  const mapped=mapRows(raw,employees,date,settings);
-  const snapshot={actor,date,raw,expectedVersion:version(previous),fingerprint:digest({rows:mapped.rows,unmatched:mapped.unmatched,missing:mapped.missing})};
-  return {date,source:SOURCE,rows:mapped.rows.map((r,i)=>({...r,inactiveSeconds:mapped.mapped[i].inactiveSeconds})),unmatched:mapped.unmatched,missing:mapped.missing,
+  const fetchedAt=new Date().toISOString(),mapped=mapRows(raw,employees,date,settings);
+  const snapshot={actor,date,raw,fetchedAt,expectedVersion:version(previous),fingerprint:digest({rows:mapped.rows,unmatched:mapped.unmatched,missing:mapped.missing})};
+  return {date,source:SOURCE,fetchedAt,replacing:!!previous,previousFetchedAt:previous?.trackerFetchedAt||previous?.uploadedAt||null,rows:mapped.rows.map((r,i)=>({...r,inactiveSeconds:mapped.mapped[i].inactiveSeconds})),unmatched:mapped.unmatched,missing:mapped.missing,
     existing:previous?.rows.length||0,token:mapped.rows.length&&!mapped.unmatched.length?issue('tracker-import',snapshot):null};
 }
 async function commit(token,actor) {
@@ -92,8 +92,8 @@ async function commit(token,actor) {
   if(previous?.rows?.some(old=>mapped.rows.some(r=>old.name===r.name&&old.employeeId&&old.employeeId!==r.employeeId)))throw fail('Employee mapping conflicts with the saved report. Review the employee directory.',409);
   // Always save a draft. Explicit HR finalization is separate, as with
   // existing imported reports. Preserve prior versions and mail events.
-  await saveReport(p.date,'GATP Time Tracker',mapped.rows,{source:SOURCE,merge:false,protectHistory:true,expectedVersion:p.expectedVersion,actor,finalized:false});
+  await saveReport(p.date,'GATP Time Tracker',mapped.rows,{source:SOURCE,merge:false,protectHistory:true,expectedVersion:p.expectedVersion,actor,finalized:false,trackerFetchedAt:p.fetchedAt||new Date().toISOString()});
   await audit(actor,'report.import',p.date,{filename:'GATP Time Tracker',rows:mapped.rows.length,replaced:!!previous,finalized:false});
-  return {ok:true,date:p.date,count:mapped.rows.length};
+  return {ok:true,date:p.date,count:mapped.rows.length,replaced:!!previous,fetchedAt:p.fetchedAt||null};
 }
 module.exports={configured,validateDate,readConfig,fetchTracker,mapRows,checkPrevious,preview,commit};

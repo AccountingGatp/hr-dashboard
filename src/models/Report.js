@@ -49,6 +49,7 @@ const ReportSchema = new mongoose.Schema(
     rows: { type: [RowSchema], default: [] },
     uploadedAt: { type: Date, default: Date.now },
     source: { type: String, default: 'file' },
+    trackerFetchedAt: { type: Date, default: null },
     archivedAt: { type: Date, default: null },
     finalized: { type: Boolean, default: true },
   },
