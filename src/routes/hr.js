@@ -14,7 +14,7 @@ const kinds=['activity','hours'];
 function range(q) {
   const to=q.to||dateKey(),from=q.from||(()=>{const d=new Date(to+'T00:00:00Z');d.setUTCDate(d.getUTCDate()-30);return Number.isNaN(+d)?'':d.toISOString().slice(0,10);})();
   if(!validDate(from)||!validDate(to)||from>to||(Date.parse(to)-Date.parse(from))/86400000>366)throw fail('Choose a valid range of at most 366 days.');
-  return {from,to,includeArchived:q.archived==='1',limit:367};
+  return {from,to,includeArchived:q.archived==='1',onlyArchived:q.archived==='only',limit:367};
 }
 function filterRows(rows,q) {
   const search=String(q.search||'').trim().toLowerCase();

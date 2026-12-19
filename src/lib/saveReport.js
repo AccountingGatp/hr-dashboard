@@ -10,7 +10,7 @@ const rowKey=r=>r.employeeId?'id:'+r.employeeId:'name:'+key(r.name);
 async function saveReport(reportDate,sourceFile,newRows,options={}) {
   const previous=await Report.findOne({reportDate}).lean();
   if(options.expectedVersion!==undefined&&version(previous)!==options.expectedVersion)throw conflict('Report changed since preview. Review it again.');
-  if(previous?.archivedAt)throw conflict('Restore this archived report before updating it.');
+  if(previous?.archivedAt&&!options.restoreArchived)throw conflict('Restore this report from Trash before updating it.');
   if(previous?.rows.some(r=>r.activityMailClaim||r.hoursMailClaim))throw conflict('A mail is in progress or requires verification for '+reportDate+'. Previously saved dates were retained.');
   const oldById=new Map();
   for(const r of previous?.rows||[]){
@@ -33,7 +33,7 @@ async function saveReport(reportDate,sourceFile,newRows,options={}) {
   const omitted=(previous?.rows||[]).filter(r=>!matched.has(r));
   if(options.merge)rows.push(...omitted);
   else if(omitted.some(r=>r.mailSent||r.activityMailSent||r.hoursMailSent||r.mailEvents?.length))throw conflict('The replacement for '+reportDate+' omits a person already emailed. Upload the complete corrected report to preserve delivery history.');
-  const changes={reportDate,sourceFile,rows,uploadedAt:new Date(),source:options.source||'file',finalized:options.finalized!==false,trackerFetchedAt:options.trackerFetchedAt?new Date(options.trackerFetchedAt):null};
+  const changes={reportDate,sourceFile,rows,uploadedAt:new Date(),source:options.source||'file',finalized:options.finalized!==false,trackerFetchedAt:options.trackerFetchedAt?new Date(options.trackerFetchedAt):null,...(previous?.archivedAt&&options.restoreArchived?{archivedAt:null}:{})};
   if(previous){
     if(options.protectHistory) {
       // Snapshot before the compare-and-swap; a racing mutation can only cause a

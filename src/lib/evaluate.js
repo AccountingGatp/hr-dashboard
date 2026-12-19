@@ -34,26 +34,28 @@ function reportRows(report,employees,settings,date,includeMissing=true) {
   return rows;
 }
 async function buildDashboard(date) {
-  const [report,employees,settings,dates]=await Promise.all([
+  const [storedReport,employees,settings,dates]=await Promise.all([
     date?Report.findOne({reportDate:date}).lean():Report.findOne({archivedAt:null}).sort({reportDate:-1}).lean(),
     Employee.find().sort({name:1}).lean(),Setting.load(),Report.find({archivedAt:null}).select('reportDate').sort({reportDate:-1}).lean()
   ]);
+  const report=storedReport?.archivedAt?null:storedReport;
+  const trashed=storedReport?.archivedAt?{reportDate:storedReport.reportDate,source:storedReport.source||'file',sourceFile:storedReport.sourceFile,archivedAt:storedReport.archivedAt,updatedAt:storedReport.updatedAt,rows:storedReport.rows.length}:null;
   const selectedDate=report?.reportDate||date||dateKey();
   const rows=reportRows(report,employees,settings,selectedDate);
   const thresholds={activityThreshold:settings.activityThreshold,hoursThreshold:settings.hoursThreshold,ccEmails:settings.ccEmails||'',
     emailsEnabled:settings.emailsEnabled!==false,activityEmailsEnabled:settings.activityEmailsEnabled!==false,hoursEmailsEnabled:settings.hoursEmailsEnabled!==false};
   return {report:report?{reportDate:report.reportDate,sourceFile:report.sourceFile,source:report.source||'file',uploadedAt:report.uploadedAt,updatedAt:report.updatedAt,trackerFetchedAt:report.trackerFetchedAt||null,
       id:String(report._id),archivedAt:report.archivedAt||null,finalized:report.finalized!==false}:null,
-    selectedDate,availableDates:dates.map(d=>d.reportDate),thresholds,templates:settings.templates?.toObject?settings.templates.toObject():settings.templates,
+    trashed,selectedDate,availableDates:dates.map(d=>d.reportDate),thresholds,templates:settings.templates?.toObject?settings.templates.toObject():settings.templates,
     rows,summary:summarize(rows),roster:{active:employees.filter(e=>(e.status||'active')==='active').length,inactive:employees.filter(e=>e.status==='inactive').length,pending:employees.filter(e=>e.status==='pending').length}};
 }
-async function rangeData({from,to,includeArchived=false,limit=366}={}) {
-  const filter={...(includeArchived?{}:{archivedAt:null})};
+async function rangeData({from,to,includeArchived=false,onlyArchived=false,limit=366}={}) {
+  const filter=onlyArchived?{archivedAt:{$ne:null}}:includeArchived?{}:{archivedAt:null};
   if(from||to)filter.reportDate={...(from?{$gte:from}:{}),...(to?{$lte:to}:{})};
   const [reports,employees,settings]=await Promise.all([Report.find(filter).sort({reportDate:-1}).limit(limit).select('-rows.mailEvents').lean(),Employee.find().sort({name:1}).lean(),Setting.load()]);
   const days=reports.map(rep=>{
     const rows=reportRows(rep,employees,settings,rep.reportDate,true).filter(r=>!r.missing||employees.some(e=>String(e._id)===r.employeeId&&e.joiningDate&&e.joiningDate<=rep.reportDate));
-    return {reportDate:rep.reportDate,sourceFile:rep.sourceFile,uploadedAt:rep.uploadedAt,archivedAt:rep.archivedAt||null,
+    return {reportDate:rep.reportDate,sourceFile:rep.sourceFile,source:rep.source||'file',uploadedAt:rep.uploadedAt,updatedAt:rep.updatedAt,trackerFetchedAt:rep.trackerFetchedAt||null,archivedAt:rep.archivedAt||null,
       finalized:rep.finalized!==false,rows,summary:summarize(rows)};
   });
   return {days,thresholds:{activityThreshold:settings.activityThreshold,hoursThreshold:settings.hoursThreshold}};

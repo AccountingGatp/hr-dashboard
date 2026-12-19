@@ -3,7 +3,7 @@
 const labels={
   'employee.create':'Employee added','employee.update':'Employee updated','employee.bulk':'Bulk employee update',
   'employee.deactivate':'Employee deactivated','employee.import':'New employee review',
-  'report.import':'Report imported','report.archive':'Report archived','report.restore':'Report restored','report.finalize':'Report status updated',
+  'report.import':'Report imported','report.archive':'HR report moved to Trash','report.restore':'HR report restored','report.finalize':'Report status updated',
   'leave.save':'Leave recorded','leave.remove':'Leave removed','holiday.save':'Holiday added','holiday.remove':'Holiday removed',
   'settings.update':'Settings updated','template.update':'Email template updated','reminder.skip':'Reminder skipped',
   'reminder.unskip':'Reminder reopened','reminder.followup':'Follow-up recorded','reminder.verify':'Delivery verified',

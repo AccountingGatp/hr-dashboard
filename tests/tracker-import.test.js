@@ -28,7 +28,9 @@ test('invalid metrics, open sessions, overlapping and missing measurements never
 });
 test('Hubstaff reports, archived reports, unresolved emails are protected',()=>{
  assert.throws(()=>checkPrevious({source:'file',rows:[]}),/protected/);
- assert.throws(()=>checkPrevious({source:'gatp_tracker',archivedAt:'2026-12-18',rows:[]}),/archived/);
+ assert.doesNotThrow(()=>checkPrevious({source:'gatp_tracker',archivedAt:'2026-12-18',rows:[]}));
+ assert.doesNotThrow(()=>checkPrevious({source:'file',archivedAt:'2026-12-18',rows:[]}));
+ assert.throws(()=>checkPrevious({source:'gatp_tracker',archivedAt:'2026-12-18',rows:[{hoursMailClaim:'yes'}]}),/uncertain/);
  assert.throws(()=>checkPrevious({source:'gatp_tracker',rows:[{hoursMailClaim:'yes'}]}),/uncertain/);
  assert.doesNotThrow(()=>checkPrevious({source:'gatp_tracker',rows:[]}));
 });
@@ -84,4 +86,15 @@ test('same-date refresh replaces the daily snapshot, preserves deliveries, rejec
  assert.equal(revisions.length,1);assert.equal(revisions[0].report.rows[0].hours,5);assert.equal(revisions[0].report.rows[0].activityMailSent,true);
  assert.deepEqual(saved.get(earlierDate),unrelated);
  await assert.rejects(commit(stale.token,'admin'),/report has changed/i);assert.equal(saved.get(date).rows[0].hours,6);assert.equal(events.length,2);
+ // Trashing a report does not delete audit/delivery history. A deliberate
+ // fresh fetch reactivates just the selected date and keeps that history.
+ current.archivedAt=stamp();current.updatedAt=stamp();
+ const trashed=await preview(date,'admin');assert.equal(trashed.fromTrash,true);
+ latest={...row,tracked_seconds:25200,measured_seconds:25200,active_seconds:15120,inactive_seconds:3600};
+ const fresh=await preview(date,'admin');assert.equal(fresh.fromTrash,true);assert.equal(fresh.rows[0].hours,7);
+ const restored=await commit(fresh.token,'admin');assert.equal(restored.restoredFromTrash,true);
+ assert.equal(saved.get(date).archivedAt,null);assert.equal(saved.get(date).rows[0].hours,7);assert.equal(saved.get(date).rows[0].activityMailSent,true);
+ assert.equal(saved.get(date).finalized,false);assert.equal(revisions.length,2);assert.ok(revisions[1].report.archivedAt);
+ assert.deepEqual(saved.get(earlierDate),unrelated);
+ await assert.rejects(commit(trashed.token,'admin'),/report has changed/i);assert.equal(events.length,3);
 });

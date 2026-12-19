@@ -67,8 +67,7 @@ function mapRows(raw,employees,date,settings) {
   return {rows:normalized,unmatched,mapped,missing:employees.filter(e=>!dayPolicy(e,settings,date).exception&&!seen.has(String(e._id))).map(e=>e.name)};
 }
 function checkPrevious(previous) {
-  if(previous?.archivedAt)throw fail('This report is archived. Restore it before fetching again.',409);
-  if(previous&&previous.source!==SOURCE)throw fail('This date already has a Hubstaff/file report. It is protected; choose a tracker-only date.',409);
+  if(previous&&!previous.archivedAt&&previous.source!==SOURCE)throw fail('This date already has a Hubstaff/file report. It is protected; choose a tracker-only date.',409);
   if(previous?.rows?.some(r=>r.activityMailClaim||r.hoursMailClaim))throw fail('Resolve in-progress or uncertain emails before refreshing this date.',409);
 }
 async function preview(date,actor) {
@@ -77,7 +76,7 @@ async function preview(date,actor) {
   const [raw,employees,settings]=await Promise.all([fetchTracker(date),Employee.find().sort({name:1}).lean(),Setting.load()]);
   const fetchedAt=new Date().toISOString(),mapped=mapRows(raw,employees,date,settings);
   const snapshot={actor,date,raw,fetchedAt,expectedVersion:version(previous),fingerprint:digest({rows:mapped.rows,unmatched:mapped.unmatched,missing:mapped.missing})};
-  return {date,source:SOURCE,fetchedAt,replacing:!!previous,previousFetchedAt:previous?.trackerFetchedAt||previous?.uploadedAt||null,rows:mapped.rows.map((r,i)=>({...r,inactiveSeconds:mapped.mapped[i].inactiveSeconds})),unmatched:mapped.unmatched,missing:mapped.missing,
+  return {date,source:SOURCE,fetchedAt,replacing:!!previous,fromTrash:!!previous?.archivedAt,previousSource:previous?.source||null,previousFetchedAt:previous?.trackerFetchedAt||previous?.uploadedAt||null,rows:mapped.rows.map((r,i)=>({...r,inactiveSeconds:mapped.mapped[i].inactiveSeconds})),unmatched:mapped.unmatched,missing:mapped.missing,
     existing:previous?.rows.length||0,token:mapped.rows.length&&!mapped.unmatched.length?issue('tracker-import',snapshot):null};
 }
 async function commit(token,actor) {
@@ -92,8 +91,8 @@ async function commit(token,actor) {
   if(previous?.rows?.some(old=>mapped.rows.some(r=>old.name===r.name&&old.employeeId&&old.employeeId!==r.employeeId)))throw fail('Employee mapping conflicts with the saved report. Review the employee directory.',409);
   // Always save a draft. Explicit HR finalization is separate, as with
   // existing imported reports. Preserve prior versions and mail events.
-  await saveReport(p.date,'GATP Time Tracker',mapped.rows,{source:SOURCE,merge:false,protectHistory:true,expectedVersion:p.expectedVersion,actor,finalized:false,trackerFetchedAt:p.fetchedAt||new Date().toISOString()});
-  await audit(actor,'report.import',p.date,{filename:'GATP Time Tracker',rows:mapped.rows.length,replaced:!!previous,finalized:false});
-  return {ok:true,date:p.date,count:mapped.rows.length,replaced:!!previous,fetchedAt:p.fetchedAt||null};
+  await saveReport(p.date,'GATP Time Tracker',mapped.rows,{source:SOURCE,merge:false,protectHistory:true,expectedVersion:p.expectedVersion,actor,finalized:false,restoreArchived:!!previous?.archivedAt,trackerFetchedAt:p.fetchedAt||new Date().toISOString()});
+  await audit(actor,'report.import',p.date,{filename:'GATP Time Tracker',rows:mapped.rows.length,replaced:!!previous,restoredFromTrash:!!previous?.archivedAt,finalized:false});
+  return {ok:true,date:p.date,count:mapped.rows.length,replaced:!!previous,restoredFromTrash:!!previous?.archivedAt,fetchedAt:p.fetchedAt||null};
 }
 module.exports={configured,validateDate,readConfig,fetchTracker,mapRows,checkPrevious,preview,commit};

@@ -283,10 +283,11 @@ const shift=(date,n)=>{const d=new Date(date+'T00:00:00Z');d.setUTCDate(d.getUTC
 const num=v=>v==null?'—':Number(v).toLocaleString('en-IN',{maximumFractionDigits:2});
 const hrs=v=>v==null?'—':Math.floor(Math.round(v*60)/60)+':'+String(Math.round(v*60)%60).padStart(2,'0');
 const qs=obj=>new URLSearchParams(Object.entries(obj).filter(([,v])=>v!==''&&v!=null)).toString();
-const pages=[['dashboard','Dashboard','▦'],['import','Import reports','⇧'],['employees','Employees','♟'],['calendar','Leave & holidays','▣'],['email','Email centre','✉'],['reports','Reports & history','▤'],['followups','Follow-ups','✓'],['settings','Settings','⚙'],['audit','Audit log','◷']];
+const pages=[['dashboard','Dashboard','▦'],['import','Fetch Data','↓'],['employees','Employees','♟'],['calendar','Leave & holidays','▣'],['email','Email centre','✉'],['reports','Reports & history','▤'],['followups','Follow-ups','✓'],['settings','Settings','⚙'],['audit','Audit log','◷']];
+const navGroups=[['Workspace',['dashboard','import','reports']],['People',['employees','calendar']],['Communications',['email','followups']],['Administration',['settings','audit']]];
 const kindLabel=k=>k==='activity'?'Efficiency':'Short hours';
 const emailState=(r,k)=>r[k+'State'];
-function Chip({value}){const color=['Active','Sent','Ready','Meets standard','Resolved','Response received','Finalized','Saved'].includes(value)?'ok':['Failed','Below standard','Inactive','Verification required'].includes(value)?'bad':['Missing data','Pending verification','Pending','Paused','Awaiting response','Review data','Missing email','Draft','Overdue'].includes(value)?'flag':'neutral';return <span className={'hr-chip '+color}>{value||'—'}</span>}
+function Chip({value}){const color=['Active','Sent','Ready','Meets standard','Resolved','Response received','Finalized','Saved'].includes(value)?'ok':['Failed','Below standard','Inactive','Verification required'].includes(value)?'bad':['Missing data','Pending verification','Pending','Paused','Awaiting response','Review data','Missing email','Draft','Overdue','In Trash'].includes(value)?'flag':'neutral';return <span className={'hr-chip '+color}>{value||'—'}</span>}
 function Button({children,variant='secondary',...props}){return <button className={'hr-button '+variant} {...props}>{children}</button>}
 function Field({label,children}){const id=useId();return <div className="hr-field"><label htmlFor={id}>{label}</label>{React.cloneElement(children,{id})}</div>}
 function Check({checked,onChange,children,disabled}){return <label className="hr-check"><input type="checkbox" checked={!!checked} disabled={disabled} onChange={e=>onChange(e.target.checked)}/><span>{children}</span></label>}
@@ -312,7 +313,7 @@ export default function App(){
   const [date,setDate]=useState(''),[dash,setDash]=useState(null),[employees,setEmployees]=useState([]),[toast,setToast]=useState(null),[loading,setLoading]=useState(false);
   const toastTimer=useRef(null),request=useRef(0);
   const say=useCallback((message,kind='good')=>{setToast({message,kind});clearTimeout(toastTimer.current);toastTimer.current=setTimeout(()=>setToast(null),6500)},[]);
-  const initial=useCallback(async()=>{try{const s=await api('/api/status');setStatus(s);if(s.user){const [d,e]=await Promise.all([api('/api/dashboard'),api('/api/employees')]);setDash(d);setDate(d.report?.reportDate||today());setEmployees(e.employees);}}catch(e){setStatus(old=>old||{user:null});say(e.message,'bad')}},[say]);
+  const initial=useCallback(async()=>{try{const s=await api('/api/status');setStatus(s);if(s.user){const [d,e]=await Promise.all([api('/api/dashboard?date='+today()),api('/api/employees')]);setDash(d);setDate(today());setEmployees(e.employees);}}catch(e){setStatus(old=>old||{user:null});say(e.message,'bad')}},[say]);
   useEffect(()=>{initial();setSessionLostHandler(()=>{setExpired(true);setStatus(s=>({...s,user:null}));setDash(null);setEmployees([]);});return()=>setSessionLostHandler(null)},[initial]);
   const refresh=useCallback(async(d=date)=>{if(!d)return;const seq=++request.current;setLoading(true);try{const [data,roster]=await Promise.all([api('/api/dashboard?date='+d),api('/api/employees')]);if(seq===request.current){setDash(data);setEmployees(roster.employees)}}catch(e){if(seq===request.current)say(e.message,'bad')}finally{if(seq===request.current)setLoading(false)}},[date,say]);
   useEffect(()=>{if(status?.user&&date)refresh(date)},[status?.user,date]);
@@ -324,13 +325,13 @@ export default function App(){
   const current=dash?.selectedDate===date||dash?.report?.reportDate===date?dash:null;
   return <div className="hr-app">
     <aside className="hr-sidebar"><div className="hr-brand"><span className="hr-logo">A</span><div>Aetius <strong>HR</strong><small>People & performance</small></div></div>
-      <nav aria-label="HR navigation">{pages.map(([id,label,icon])=><button key={id} className={page===id?'active':''} onClick={()=>go(id)}><span aria-hidden="true" className="hr-nav-icon">{icon}</span>{label}</button>)}</nav>
+      <nav aria-label="HR navigation">{navGroups.map(([group,ids])=><div className="hr-nav-group" key={group}><span className="hr-nav-label">{group}</span>{ids.map(id=>{const [,label,icon]=pages.find(p=>p[0]===id);return <button key={id} aria-current={page===id?'page':undefined} className={page===id?'active':''} onClick={()=>go(id)}><span aria-hidden="true" className="hr-nav-icon">{icon}</span>{label}</button>})}</div>)}</nav>
       <div className="hr-sidebar-foot"><span className="hr-connection"><i className={status.db?.connected?'online':''}/>{status.db?.connected?'Database connected':'Connection unavailable'}</span><span className="hr-user">{status.user}</span><button onClick={logout}>Sign out ↗</button></div>
     </aside>
     <main className="hr-main"><header className="hr-topbar"><div><div className="hr-breadcrumb">Aetius HR / {pages.find(p=>p[0]===page)?.[1]}</div><h1>{pages.find(p=>p[0]===page)?.[1]}</h1></div><div className="hr-top-actions">{current?.thresholds?.emailsEnabled===false?<Chip value="Paused"/>:<span className="hr-manual"><i/>Manual email approval</span>}<Button onClick={()=>refresh()}>↻ Refresh</Button></div></header>
-      {(page==='dashboard'||page==='email')&&<div className="hr-datebar"><DateControl date={date||today()} setDate={setDate} dates={dash?.availableDates||[]}/><span className="hr-muted">{loading?'Refreshing…':current?.report?'Report: '+fmtDate(date):'No saved report for this date'}</span>{page==='dashboard'&&<TrackerFetch key={date} configured={status.trackerConfigured} savedTracker={current?.report?.source==='gatp_tracker'} date={date||today()} say={say} go={go} onSaved={d=>{setDate(d);refresh(d)}}/>}</div>}
-      {page==='dashboard'&&<Dashboard dash={current} date={date} employees={employees} loading={loading} go={go}/>}
-      {page==='import'&&<ImportReports trackerConfigured={status.trackerConfigured} say={say} onSaved={d=>{setDate(d);refresh(d)}} go={go}/>}
+      {(page==='dashboard'||page==='email')&&<div className="hr-datebar hr-datebar-surface"><div><div className="hr-field-label">Report date</div><DateControl date={date||today()} setDate={setDate} dates={dash?.availableDates||[]}/></div><div className="hr-datebar-status">{loading?<span className="hr-muted">Refreshing…</span>:<Chip value={current?.report?(current.report.finalized?'Finalized':'Draft'):current?.trashed?'In Trash':'No report'}/>}</div></div>}
+      {page==='dashboard'&&<Dashboard dash={current} date={date} employees={employees} loading={loading} go={go} say={say} refresh={refresh}/>}
+      {page==='import'&&<FetchData trackerConfigured={status.trackerConfigured} date={date||today()} say={say} onSaved={d=>{setDate(d);refresh(d)}} go={go}/>}
       {page==='employees'&&<Employees employees={employees} say={say} refresh={refresh}/>}
       {page==='calendar'&&<Calendar employees={employees} say={say} refresh={refresh}/>}
       {page==='email'&&<EmailCentre dash={current} date={date} say={say} refresh={refresh} go={go}/>}
@@ -342,51 +343,77 @@ export default function App(){
     {toast&&<div className={'hr-toast '+toast.kind} role="status"><span>{toast.message}</span><button onClick={()=>setToast(null)} aria-label="Dismiss">×</button></div>}
   </div>
 }
-function Dashboard({dash,date,employees,loading,go}){
-  const [filters,setFilters]=useState({}),[sort,setSort]=useState('name');
-  const s=dash?.summary||{},rows=localFilter(dash?.rows||[],filters).sort((a,b)=>sort==='hours'?(a.hours??-1)-(b.hours??-1):sort==='activity'?(a.activity??-1)-(b.activity??-1):a.displayName.localeCompare(b.displayName));
-  const cards=[['Active employees',dash?.roster?.active??0,'people',''],['Reported',s.members??0,'reported',''],['Below standard',s.flagged??0,'flagged','flag'],['Missing / invalid data',s.missingData??0,'missing','flag'],['On leave',s.leave??0,'exception',''],['Pending emails',(s.activityPending||0)+(s.hoursPending||0),'pending',''],['Emails sent',(s.activitySent||0)+(s.hoursSent||0),'sent','ok'],['Verification required',s.verificationRequired??0,'verification','bad']];
+function ReportActionDialog({report,restoring=false,onClose,onDone,say}){
+  const [busy,run]=useTask(say);
+  async function act(){
+    await api('/api/report/'+report.reportDate+(restoring?'/restore':''),{method:restoring?'POST':'DELETE',body:restoring?{}:{expectedUpdatedAt:report.updatedAt}});
+    onClose();await onDone();say(restoring?'HR report restored.':'HR report moved to Trash.');
+  }
+  return <Dialog title={restoring?'Restore HR report?':'Delete HR report?'} busy={busy} onClose={onClose} footer={<><Button disabled={busy} onClick={onClose}>Cancel</Button><Button variant={restoring?'primary':'danger'} disabled={busy} onClick={()=>run(act)}>{busy?'Working…':restoring?'Restore report':'Move to Trash'}</Button></>}>
+    <div className="hr-delete-summary"><span>{restoring?'Restore date':'Report date'}</span><strong>{fmtDate(report.reportDate)}</strong><small>{report.source==='gatp_tracker'?'GATP Time Tracker':report.sourceFile||'Uploaded report'}</small></div>
+    <p>{restoring?'The saved report will return to your active HR reports, including any recorded email history.':'This removes the saved report for this date from the HR dashboard, active reports and report totals. You can restore it from Trash or fetch a new tracker copy.'}</p>
+    <div className="hr-safety-note">Only the HR database is affected. Employee time, screenshots and activity in GATP Time Tracker are not changed.</div>
+  </Dialog>
+}
+function Dashboard({dash,date,employees,loading,go,say,refresh}){
+  const [filters,setFilters]=useState({}),[sort,setSort]=useState('name'),[action,setAction]=useState(null);
+  const s=dash?.summary||{},report=dash?.report,trashed=dash?.trashed;
+  const rows=localFilter(dash?.rows||[],filters).sort((a,b)=>sort==='hours'?(a.hours??-1)-(b.hours??-1):sort==='activity'?(a.activity??-1)-(b.activity??-1):a.displayName.localeCompare(b.displayName));
+  const selectStatus=status=>setFilters(f=>({...f,status:f.status===status?'':status}));
   return <>
-    {!dash?.report&&<div className="hr-notice"><div><strong>No report saved for {fmtDate(date)}</strong><div>Fetch tracker data or upload a previous Hubstaff report. Missing data never triggers an automatic reminder.</div></div><Button variant="primary" onClick={()=>go('import')}>Import report</Button></div>}
-    {dash?.report?.source==='gatp_tracker'&&<p className="hr-muted">GATP Tracker · Latest saved fetch: {fmtTrackerWhen(dash.report.trackerFetchedAt||dash.report.uploadedAt)}</p>}
-    {dash?.report&&(dash.report.finalized===false||dash.report.archivedAt)&&<div className="hr-notice">{dash.report.archivedAt?'This report is archived. Emails are blocked.':'This report is a draft. Emails are blocked.'}</div>}
-    <div className="hr-metrics">{cards.map(([label,value,type,color])=><button key={label} className={'hr-metric '+color} onClick={()=>type==='people'?go('employees'):type==='pending'||type==='verification'?go('email'):setFilters(f=>({...f,status:['flagged','missing','exception','sent'].includes(type)?type:''}))}><span>{label}</span><strong>{value}</strong><small>{type==='pending'?'Review & approve':type==='verification'?'Check delivery':type==='people'?'View roster':'View records'} ↗</small></button>)}</div>
-    <div className="hr-two">
-      <Panel title="Working hours" description="Valid data for the selected day"><div className="hr-big-value">{hrs(s.avgHours)} <small>average</small></div><div className="hr-progress"><i style={{width:Math.min(100,(s.avgHours||0)/(dash?.thresholds?.hoursThreshold||8.5)*100)+'%'}}/></div><div className="hr-caption">Default standard: {hrs(dash?.thresholds?.hoursThreshold??8.5)} hours · Total {num(s.totalHours)} hrs</div></Panel>
-      <Panel title="Tracking activity" description="Average of valid employee rows"><div className="hr-big-value">{s.avgActivity==null?'—':num(s.avgActivity)+'%'} <small>average</small></div><div className="hr-progress"><i style={{width:Math.min(100,s.avgActivity||0)+'%'}}/></div><div className="hr-caption">Default standard: {dash?.thresholds?.activityThreshold??40}% · Activity is one review signal, not a performance decision.</div></Panel>
+    {report?<div className="hr-report-banner"><div><h2>{fmtDate(date)}</h2><p>{report.source==='gatp_tracker'?'GATP Time Tracker · Fetched '+fmtTrackerWhen(report.trackerFetchedAt||report.uploadedAt):(report.sourceFile||'Uploaded report')+' · Saved '+fmtTrackerWhen(report.uploadedAt)}</p></div><div className="hr-actions"><Button variant="danger-quiet" disabled={loading} onClick={()=>setAction({report,restoring:false})}>Delete HR report</Button></div></div>:
+    !loading&&<section className="hr-report-banner hr-empty-report"><div><h2>{trashed?'This report is in Trash':'No report for '+fmtDate(date)}</h2><p>{trashed?'Restore the HR copy or fetch a new report from Time Tracker.':'Choose Fetch Data to load time and activity for this date.'}</p></div><div className="hr-actions">{trashed&&<Button onClick={()=>setAction({report:trashed,restoring:true})}>Restore report</Button>}<Button variant="primary" onClick={()=>go('import',date)}>Go to Fetch Data</Button></div></section>}
+    {report?.finalized===false&&<div className="hr-notice hr-compact-notice"><span><strong>Draft report</strong> Review the completed day before finalizing. No reminders can be sent from a draft.</span><Button onClick={()=>go('reports',date)}>Manage reports</Button></div>}
+    <div className="hr-metrics hr-overview-metrics">
+      <div className="hr-metric"><span>Employees reported</span><strong>{report?s.members??0:'—'} <small>/ {dash?.roster?.active??0}</small></strong><small>Active employees</small></div>
+      <div className="hr-metric"><span>Average working hours</span><strong>{report?hrs(s.avgHours):'—'}</strong><small>Target {hrs(dash?.thresholds?.hoursThreshold??8.5)} h · Total {report?num(s.totalHours):'—'} h</small></div>
+      <div className="hr-metric"><span>Average activity</span><strong>{report&&s.avgActivity!=null?num(s.avgActivity)+'%':'—'}</strong><small>Target {dash?.thresholds?.activityThreshold??40}%</small></div>
+      <button className={'hr-metric '+(report&&s.flagged?'flag':'')+(filters.status==='flagged'?' selected':'')} onClick={()=>selectStatus('flagged')} disabled={!report}><span>Below standard</span><strong>{report?s.flagged??0:'—'}</strong><small>{report?'Review flagged employees':'No report loaded'}</small></button>
     </div>
-    <Panel title="Daily review" description={loading?'Loading report…':rows.length+' employee records'} actions={<Button variant="primary" onClick={()=>go('email')}>Review emails</Button>}>
+    {report&&<div className="hr-review-strip"><button className={filters.status==='missing'?'active':''} onClick={()=>selectStatus('missing')}><span>Missing / invalid</span><strong>{s.missingData??0}</strong></button><button className={filters.status==='exception'?'active':''} onClick={()=>selectStatus('exception')}><span>On leave</span><strong>{s.leave??0}</strong></button><button onClick={()=>go('email')}><span>Pending reminders</span><strong>{(s.activityPending||0)+(s.hoursPending||0)}</strong></button><button className={filters.status==='sent'?'active':''} onClick={()=>selectStatus('sent')}><span>Reminders sent</span><strong>{(s.activitySent||0)+(s.hoursSent||0)}</strong></button><button onClick={()=>go('email')}><span>Verify delivery</span><strong>{s.verificationRequired??0}</strong></button></div>}
+    <Panel title="Employee activity" description={loading?'Loading report…':report?rows.length+' employee records':'No saved data · showing expected employees only'} actions={<Button disabled={!report} onClick={()=>go('email')}>Review emails</Button>}>
       <FilterBar filters={filters} onChange={setFilters} employees={employees}/>
       <div className="hr-table-tools"><span>{rows.length} records</span><Field label="Sort"><select value={sort} onChange={e=>setSort(e.target.value)}><option value="name">Employee A–Z</option><option value="hours">Lowest hours</option><option value="activity">Lowest activity</option></select></Field></div>
       <Table headers={['Employee','Department','Hours / target','Activity / target','Review status','Email status']} empty={!rows.length?'No employee records.':null}>{rows.map((r,i)=><tr key={r.employeeId||r.name+i}><td><strong>{r.displayName}</strong><small>{r.email||'No email'}</small></td><td>{r.department||'—'}</td><td className={r.lowHours?'hr-negative':''}>{hrs(r.hours)} / {hrs(r.hoursThreshold)}</td><td className={r.lowActivity?'hr-negative':''}>{r.activity==null?'—':num(r.activity)+'%'} / {r.activityThreshold}%</td><td><Chip value={rowStatus(r)}/>{r.dataIssues?.length>0&&<small>{r.dataIssues.join('; ')}</small>}</td><td><small>Efficiency: {r.activityState}</small><small>Hours: {r.hoursState}</small>{r.hold&&<small>{r.hold}</small>}</td></tr>)}</Table>
     </Panel>
+    {action&&<ReportActionDialog {...action} say={say} onClose={()=>setAction(null)} onDone={()=>refresh(date)}/>}
   </>
 }
-function TrackerFetch({date,say,go,onSaved,configured,savedTracker=false}){
-  const [preview,setPreview]=useState(null),[open,setOpen]=useState(false);
-  const [busy,run]=useTask(say);
-  async function retrieve(){setPreview(null);const result=await api('/api/tracker/preview',{method:'POST',body:{date}});setPreview(result);setOpen(true)}
-  async function save(){const result=await api('/api/tracker/commit',{method:'POST',body:{token:preview.token}});setOpen(false);setPreview(null);onSaved(result.date);say(result.replaced?'Latest tracker data replaced the earlier report. '+result.count+' records saved.':result.count+' tracker records saved as a draft.');go('dashboard',result.date)}
+function FetchData({date,say,onSaved,go,trackerConfigured}){
+  const [method,setMethod]=useState('tracker');
   return <>
-    <Button variant="primary" disabled={busy||!date||!configured} title={!configured?'Tracker connection awaits configuration':undefined} onClick={()=>run(retrieve)}>{busy?'Fetching…':savedTracker?'Refresh from GATP Tracker':'Fetch from GATP Tracker'}</Button>
-    {open&&preview&&<Dialog title={'GATP Tracker · '+fmtDate(preview.date)} busy={busy} onClose={()=>setOpen(false)} footer={<><Button disabled={busy} onClick={()=>setOpen(false)}>Cancel</Button><Button variant="primary" disabled={busy||!preview.token} onClick={()=>run(save)}>{preview.replacing?'Replace with latest data':'Save as draft'}</Button></>}>
-      <p className="hr-muted">Review the retrieved hours and activity. Existing email history is preserved; no reminders are sent.</p>
-      <p className="hr-muted">Fetched: {fmtTrackerWhen(preview.fetchedAt)}</p>
-      {preview.replacing&&<div className="hr-notice"><strong>Replace this date’s tracker report</strong><p>Previous fetch: {fmtTrackerWhen(preview.previousFetchedAt)||'Not available'}.</p><p>The latest totals will replace the earlier totals, not be added to them. Other dates, prior versions and email history remain unchanged.</p></div>}
-      {preview.unmatched.length>0&&<><p className="hr-notice">Match these tracker accounts in Employees by company email or tracking ID before saving.</p><Table headers={['Tracker employee','Company email','Tracker ID']}>{preview.unmatched.map(r=><tr key={r.trackerId}><td>{r.name}</td><td>{r.email}</td><td style={{overflowWrap:'anywhere'}}>{r.trackerId}</td></tr>)}</Table><Button disabled={busy} onClick={()=>{setOpen(false);go('employees')}}>Open employees</Button></>}
-      <Table headers={['Employee','Hours','Activity','Inactive time','Review']} empty={!preview.rows.length?'No matched tracking records for this date.':null}>{preview.rows.map(r=><tr key={r.employeeId}><td>{r.name}</td><td>{hrs(r.hours)}</td><td>{r.activity==null?'—':r.activity+'%'}</td><td>{hrs(r.inactiveSeconds/3600)}</td><td>{r.dataIssues?.length?<span className="hr-negative">{r.dataIssues.join('; ')}</span>:'Valid'}</td></tr>)}</Table>
-      {preview.missing.length>0&&<p className="hr-notice">Missing expected employees: {preview.missing.join(', ')}. Missing data is not treated as zero hours.</p>}
-      <p className="hr-muted">Today and corrected reports are saved as drafts. Finalize completed days in Reports &amp; history after checking all data.</p>
-    </Dialog>}
+    <div className="hr-fetch-tabs" role="group" aria-label="Data source"><button aria-pressed={method==='tracker'} className={method==='tracker'?'active':''} onClick={()=>setMethod('tracker')}><strong>GATP Time Tracker</strong><small>Fetch directly from the tracker</small></button><button aria-pressed={method==='file'} className={method==='file'?'active':''} onClick={()=>setMethod('file')}><strong>Upload a file</strong><small>Import existing CSV or Excel reports</small></button></div>
+    {method==='tracker'?<TrackerImportPanel initialDate={date} configured={trackerConfigured} say={say} onSaved={onSaved} go={go}/>:<ImportReports say={say} onSaved={onSaved} go={go}/>}
   </>
 }
-function TrackerImportPanel({say,onSaved,go,configured}){
-  const [date,setDate]=useState(shift(today(),-1));
-  return <Panel title="Fetch GATP Time Tracker" description={configured?"Retrieve a selected date directly. No file upload is required.":"Tracker connection awaits IT configuration."}>
-    <div className="hr-actions"><Field label="Report date"><input type="date" value={date} max={today()} onChange={e=>setDate(e.target.value)}/></Field><TrackerFetch key={date} configured={configured} date={date} say={say} go={go} onSaved={onSaved}/></div>
-  </Panel>
+function TrackerImportPanel({initialDate,say,onSaved,go,configured}){
+  const [date,setDate]=useState(initialDate||today()),[preview,setPreview]=useState(null),[error,setError]=useState('');
+  const [busy,run]=useTask(say);
+  function choose(d){setDate(d);setPreview(null);setError('')}
+  async function retrieve(){
+    setPreview(null);setError('');
+    try{setPreview(await api('/api/tracker/preview',{method:'POST',body:{date}}))}
+    catch(e){setError(e.message);throw e}
+  }
+  async function save(){const r=await api('/api/tracker/commit',{method:'POST',body:{token:preview.token}});setPreview(null);onSaved(r.date);say(r.restoredFromTrash?'Fresh tracker report saved; the date is active again.':r.replaced?'Latest tracker data replaced the earlier report.':r.count+' tracker records saved.');go('dashboard',r.date)}
+  const unmatched=preview?.unmatched||[],missing=preview?.missing||[],rows=preview?.rows||[];
+  return <>
+    <Panel title="Fetch daily tracker data" description="Choose a work date and retrieve the latest tracked hours and activity.">
+      <div className="hr-fetch-controls"><div className="hr-day-group"><Field label="Work date (IST)"><input type="date" value={date} max={today()} disabled={busy} onChange={e=>choose(e.target.value)}/></Field><div className="hr-day-shortcuts"><Button disabled={busy} onClick={()=>choose(today())}>Today</Button><Button disabled={busy} onClick={()=>choose(shift(today(),-1))}>Yesterday</Button></div></div><Button variant="primary" disabled={busy||!date||!configured} onClick={()=>run(retrieve)}>{busy?'Working…':'Fetch data'}</Button></div>
+      <div className="hr-safety-note">{configured?'Read-only connection. Fetching does not change Time Tracker, send emails or save a report until you confirm.':'The tracker connection is not configured. Contact IT.'}</div>
+      {error&&<div className="hr-error-banner" role="alert">{error}</div>}
+    </Panel>
+    {preview&&<Panel title={'Preview · '+fmtDate(preview.date)} description={'Fetched '+fmtTrackerWhen(preview.fetchedAt)} actions={<Chip value="Draft"/>}>
+      <div className="hr-metrics three hr-fetch-metrics">{[['Matched employees',rows.length],['Not matched',unmatched.length],['Missing employees',missing.length]].map(([label,value])=><div className="hr-metric" key={label}><span>{label}</span><strong>{value}</strong></div>)}</div>
+      {preview.replacing&&<div className="hr-notice hr-compact-notice"><span><strong>{preview.fromTrash?'Replace report in Trash':'Replace existing report'}</strong>{preview.fromTrash?'The date will return to active HR reports using the latest tracker totals.':'The latest totals will replace the earlier report, not append to it.'} Previous version and email history are retained.{preview.previousFetchedAt?' Last saved: '+fmtTrackerWhen(preview.previousFetchedAt)+'.':''}</span></div>}
+      {unmatched.length>0&&<div className="hr-match-section"><div className="hr-notice"><span><strong>Match these employees before saving</strong>Check company email addresses or tracker IDs in the HR employee directory.</span><Button disabled={busy} onClick={()=>go('employees')}>Open employees</Button></div><Table headers={['Tracker employee','Company email','Tracker ID']}>{unmatched.map(r=><tr key={r.trackerId}><td>{r.name}</td><td>{r.email}</td><td style={{overflowWrap:'anywhere'}}>{r.trackerId}</td></tr>)}</Table></div>}
+      <Table headers={['Employee','Hours','Activity','Inactive time','Review']} empty={!rows.length?'No matched tracking records for this date.':null}>{rows.map(r=><tr key={r.employeeId}><td><strong>{r.name}</strong></td><td>{hrs(r.hours)}</td><td>{r.activity==null?'—':r.activity+'%'}</td><td>{hrs(r.inactiveSeconds/3600)}</td><td>{r.dataIssues?.length?<span className="hr-negative">{r.dataIssues.join('; ')}</span>:<Chip value="Ready"/>}</td></tr>)}</Table>
+      {missing.length>0&&<details className="hr-missing-details"><summary>{missing.length} expected employees have no tracker data</summary><p>{missing.join(', ')}. Missing data is not treated as zero hours.</p></details>}
+      <div className="hr-fetch-footer"><span className="hr-muted">Saved reports are drafts until finalized. No emails are sent.</span><div className="hr-actions"><Button disabled={busy} onClick={()=>setPreview(null)}>Discard preview</Button><Button variant="primary" disabled={busy||!preview.token} onClick={()=>run(save)}>{busy?'Working…':preview.fromTrash?'Save fresh report':preview.replacing?'Replace HR report':'Save HR report'}</Button></div></div>
+    </Panel>}
+  </>
 }
-function ImportReports({say,onSaved,go,trackerConfigured}){
+function ImportReports({say,onSaved,go}){
   const [file,setFile]=useState(null),[reportDate,setReportDate]=useState(shift(today(),-1)),[dateOrder,setDateOrder]=useState('DMY'),[hourUnit,setHourUnit]=useState('hours'),[activityUnit,setActivityUnit]=useState('percent'),[finalized,setFinalized]=useState(true),[preview,setPreview]=useState(null),[results,setResults]=useState(null),[confirmed,setConfirmed]=useState(false),[idx,setIdx]=useState(0);
   const [busy,run]=useTask(say);
   const [sheet,setSheet]=useState(''),[sheets,setSheets]=useState([]);
@@ -403,7 +430,6 @@ function ImportReports({say,onSaved,go,trackerConfigured}){
   function reset(){setPreview(null);setConfirmed(false);setResults(null);setReviewIndex(null);setDecisions([])}
   const current=preview?.days[idx];
   return <>
-    <TrackerImportPanel configured={trackerConfigured} say={say} onSaved={onSaved} go={go}/>
     <Panel title="Import tracking report" description="CSV, XLS or XLSX · up to 4 MiB. Dates from the file take priority.">
       <div className="hr-upload"><div className="hr-upload-mark">⇧</div><h3>{file?file.name:'Choose your Hubstaff export'}</h3><p>Time & activities, grouped by member or project.</p><input aria-label="Choose report file" type="file" accept=".csv,.xls,.xlsx" disabled={busy} onChange={e=>{setFile(e.target.files[0]||null);setSheet('');setSheets([]);reset()}}/></div>
       <div className="hr-fields four">
@@ -528,26 +554,27 @@ function EmailCentre({dash,date,say,refresh,go}){
 function RangeControls({from,to,setFrom,setTo}){const select=(type)=>{const end=today();setTo(end);setFrom(type==='daily'?end:type==='weekly'?shift(end,-6):type==='monthly'?end.slice(0,7)+'-01':shift(end,-29))};return <div className="hr-range"><div className="hr-segment">{[['daily','Today'],['weekly','7 days'],['monthly','This month'],['custom','30 days']].map(([k,l])=><button key={k} onClick={()=>select(k)}>{l}</button>)}</div><Field label="From"><input type="date" value={from} onChange={e=>e.target.value&&setFrom(e.target.value)}/></Field><Field label="To"><input type="date" value={to} onChange={e=>e.target.value&&setTo(e.target.value)}/></Field></div>}
 function download(url){const a=document.createElement('a');a.href=url;a.download='';document.body.append(a);a.click();a.remove()}
 function Reports({employees,say,go,refresh,date}){
-  const [from,setFrom]=useState(shift(date||today(),-29)),[to,setTo]=useState(date||today()),[filters,setFilters]=useState({}),[archived,setArchived]=useState(false),[expanded,setExpanded]=useState(''),[revisions,setRevisions]=useState(null),[busy,run]=useTask(say);
-  const query=qs({from,to,...filters,archived:archived?'1':''});
+  const [from,setFrom]=useState(shift(date||today(),-29)),[to,setTo]=useState(date||today()),[filters,setFilters]=useState({}),[archived,setArchived]=useState(false),[expanded,setExpanded]=useState(''),[revisions,setRevisions]=useState(null),[action,setAction]=useState(null),[busy,run]=useTask(say);
+  const query=qs({from,to,...filters,archived:archived?'only':''});
   const {data,loading,reload}=useRemote('/api/hr/range?'+query+'&detailDate='+encodeURIComponent(expanded),say);
-  const days=data?.days||[];
+  const days=(data?.days||[]).filter(d=>archived?!!d.archivedAt:!d.archivedAt);
   const totals=days.reduce((a,d)=>({hours:a.hours+d.summary.totalHours,records:a.records+d.summary.members,flags:a.flags+d.summary.flagged,sent:a.sent+d.summary.activitySent+d.summary.hoursSent}),{hours:0,records:0,flags:0,sent:0});
-  async function archive(d){if(!window.confirm((d.archivedAt?'Restore':'Archive')+' report for '+fmtDate(d.reportDate)+'? All data and mail history will be retained.'))return;await api('/api/report/'+d.reportDate+(d.archivedAt?'/restore':''),{method:d.archivedAt?'POST':'DELETE'});reload();await refresh();say(d.archivedAt?'Report restored.':'Report archived.')}
   return <>
-    <Panel title="Reporting period" actions={<Button variant="primary" onClick={()=>download('/api/hr/export?'+query)} disabled={loading||from>to}>↓ Export Excel</Button>}>
-      <RangeControls from={from} to={to} setFrom={setFrom} setTo={setTo}/><FilterBar filters={filters} onChange={setFilters} employees={employees}/><Check checked={archived} onChange={setArchived}>Include archived reports</Check>
+    <div className="hr-report-tabs" role="group" aria-label="Report location"><Button aria-pressed={!archived} variant={!archived?'primary':'secondary'} onClick={()=>{setArchived(false);setExpanded('')}}>Active reports</Button><Button aria-pressed={archived} variant={archived?'primary':'secondary'} onClick={()=>{setArchived(true);setExpanded('')}}>Trash</Button></div>
+    <Panel title="Reporting period" actions={!archived&&<Button variant="primary" onClick={()=>download('/api/hr/export?'+query)} disabled={loading||from>to}>↓ Export Excel</Button>}>
+      <RangeControls from={from} to={to} setFrom={setFrom} setTo={setTo}/><FilterBar filters={filters} onChange={setFilters} employees={employees}/>{archived&&<div className="hr-safety-note">Reports in Trash do not count toward active HR totals. Restore a report or fetch fresh data for the date. Time Tracker is unchanged.</div>}
     </Panel>
-    <div className="hr-metrics four">{[['Report dates',days.length],['Total worked hours',num(totals.hours)],['Employee-day flags',totals.flags],['Reminders sent',totals.sent]].map(([l,n])=><div className="hr-metric" key={l}><span>{l}</span><strong>{n}</strong></div>)}</div>
+    {!archived&&<><div className="hr-metrics four">{[['Report dates',days.length],['Total worked hours',num(totals.hours)],['Employee-day flags',totals.flags],['Reminders sent',totals.sent]].map(([l,n])=><div className="hr-metric" key={l}><span>{l}</span><strong>{n}</strong></div>)}</div>
     <Panel title="Activity & hours trend" description="Only valid working-day records are included in averages.">
       {days.length?<div className="hr-trend">{days.slice(0,31).reverse().map(d=><button key={d.reportDate} onClick={()=>go('dashboard',d.reportDate)} title={fmtDate(d.reportDate)+' · '+num(d.summary.avgActivity)+'% activity · '+hrs(d.summary.avgHours)+' hours'}><div className="hr-trend-column"><i style={{height:(d.summary.avgActivity??0)+'%'}}/><b style={{height:Math.min(100,(d.summary.avgHours??0)/12*100)+'%'}}/></div><span>{d.reportDate.slice(5)}</span></button>)}</div>:<Empty text="No trend data in this range."/>}<div className="hr-legend"><span><i/>Activity %</span><span><i/>Hours (scale 0–12)</span></div>
-    </Panel>
-    <Panel title="Saved reports" description={loading?'Loading reports…':'Open a date, review an earlier version or archive it without deleting records.'}>
+    </Panel></>}
+    <Panel title={archived?'Trash':'Saved reports'} description={loading?'Loading reports…':archived?'Recover deleted HR copies without modifying the tracker.':'Review, finalize, export or delete a saved HR report.'}>
       <Table headers={['Work date','Reported','Below standard','Avg hours','Avg activity','Reminders sent','Status','Actions']} empty={!days.length?'No reports in this date range.':null}>
-      {days.map(d=><React.Fragment key={d.reportDate}><tr><td><strong>{fmtDate(d.reportDate)}</strong><small>{d.sourceFile}</small></td><td>{d.summary.members}</td><td>{d.summary.flagged}</td><td>{hrs(d.summary.avgHours)}</td><td>{d.summary.avgActivity==null?'—':num(d.summary.avgActivity)+'%'}</td><td>{d.summary.activitySent+d.summary.hoursSent}</td><td><Chip value={d.archivedAt?'Archived':d.finalized?'Finalized':'Draft'}/></td><td><div className="hr-actions compact"><Button onClick={()=>go('dashboard',d.reportDate)}>Open</Button><Button onClick={()=>setExpanded(expanded===d.reportDate?'':d.reportDate)}>Details</Button><Button disabled={busy} onClick={()=>run(async()=>setRevisions({date:d.reportDate,...await api('/api/hr/revisions/'+d.reportDate)}))}>Versions</Button><Button disabled={busy} onClick={()=>run(()=>archive(d))}>{d.archivedAt?'Restore':'Archive'}</Button>{!d.archivedAt&&<Button disabled={busy} onClick={()=>run(async()=>{await api('/api/report/'+d.reportDate+'/finalize',{method:'PATCH',body:{finalized:!d.finalized}});reload();await refresh();say('Report status updated.')})}>{d.finalized?'Mark draft':'Finalize'}</Button>}</div></td></tr>
+      {days.map(d=><React.Fragment key={d.reportDate}><tr><td><strong>{fmtDate(d.reportDate)}</strong><small>{d.sourceFile}</small></td><td>{d.summary.members}</td><td>{d.summary.flagged}</td><td>{hrs(d.summary.avgHours)}</td><td>{d.summary.avgActivity==null?'—':num(d.summary.avgActivity)+'%'}</td><td>{d.summary.activitySent+d.summary.hoursSent}</td><td><Chip value={d.archivedAt?'In Trash':d.finalized?'Finalized':'Draft'}/></td><td><div className="hr-actions compact">{!d.archivedAt&&<Button onClick={()=>go('dashboard',d.reportDate)}>Open</Button>}<Button onClick={()=>setExpanded(expanded===d.reportDate?'':d.reportDate)}>Details</Button><Button disabled={busy} onClick={()=>run(async()=>setRevisions({date:d.reportDate,...await api('/api/hr/revisions/'+d.reportDate)}))}>Versions</Button><Button variant={d.archivedAt?'secondary':'danger-quiet'} disabled={busy} onClick={()=>setAction({report:d,restoring:!!d.archivedAt})}>{d.archivedAt?'Restore':'Delete'}</Button>{!d.archivedAt&&<Button disabled={busy} onClick={()=>run(async()=>{await api('/api/report/'+d.reportDate+'/finalize',{method:'PATCH',body:{finalized:!d.finalized}});reload();await refresh();say('Report status updated.')})}>{d.finalized?'Mark draft':'Finalize'}</Button>}</div></td></tr>
         {expanded===d.reportDate&&<tr><td colSpan="8"><Table headers={['Employee','Department','Hours','Activity','Status','Policy basis']}>{d.rows.map((r,i)=><tr key={r.employeeId||i}><td>{r.displayName}</td><td>{r.department||'—'}</td><td>{hrs(r.hours)}</td><td>{r.activity==null?'—':r.activity+'%'}</td><td><Chip value={rowStatus(r)}/></td><td>{r.legacyPolicy?'Current rules (legacy)':'Saved threshold'}</td></tr>)}</Table></td></tr>}
       </React.Fragment>)}</Table>
     </Panel>
+    {action&&<ReportActionDialog {...action} say={say} onClose={()=>setAction(null)} onDone={async()=>{reload();await refresh()}}/>}
     {revisions&&<Dialog title={'Previous versions · '+fmtDate(revisions.date)} onClose={()=>setRevisions(null)}><Table headers={['Saved at','Actor','Source','Export']} empty={!revisions.revisions.length?'No previous versions stored for this date.':null}>{revisions.revisions.map(r=><tr key={r._id}><td>{fmtWhen(r.at)}</td><td>{r.actor}</td><td>{r.report?.sourceFile}</td><td><Button onClick={()=>download('/api/hr/revisions/'+revisions.date+'/'+r._id+'/export')}>Excel</Button></td></tr>)}</Table></Dialog>}
   </>
 }

@@ -72,10 +72,12 @@ router.post('/upload',upload.single('file'),async(req,res)=>{
 });
 router.delete('/report/:date',async(req,res)=>{
   if(!validDate(req.params.date))return res.status(400).json({error:'Invalid date.'});
-  const result=await Report.updateOne({reportDate:req.params.date,rows:noClaims,archivedAt:null},{$set:{archivedAt:new Date()}});
-  if(!result.matchedCount)return res.status(409).json({error:'Report is archived, missing, or has an unresolved email.'});
+  const expected=req.body?.expectedUpdatedAt;
+  if(expected!==undefined&&(typeof expected!=='string'||!Number.isFinite(Date.parse(expected))))return res.status(400).json({error:'Invalid report version. Refresh and try again.'});
+  const result=await Report.updateOne({reportDate:req.params.date,rows:noClaims,archivedAt:null,...(expected?{updatedAt:new Date(expected)}:{})},{$set:{archivedAt:new Date()}});
+  if(!result.matchedCount)return res.status(409).json({error:'Report was changed, is already in Trash, is missing, or has an unresolved email. Refresh and try again.'});
   await audit(req.user,'report.archive',req.params.date);
-  res.json({ok:true});
+  res.json({ok:true,trashed:true});
 });
 router.post('/report/:date/restore',async(req,res)=>{
   if(!validDate(req.params.date))return res.status(400).json({error:'Invalid date.'});

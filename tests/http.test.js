@@ -48,7 +48,7 @@ test('HTTP smoke test: app assets, protected routes, login, isolated upload and 
     init:async()=>{},create:async(r)=>{report={...r,_id:'testReport',updatedAt:new Date()};rows=report.rows;return report;},
     findOne:(filter={})=>({lean:async()=>report&&matches(report,filter)?structuredClone(report):null,sort:()=>({lean:async()=>report&&matches(report,filter)?structuredClone(report):null})}),
     updateOne:updateReport,
-    find:()=>({select:()=>({sort:()=>({lean:async()=>report?[{reportDate:report.reportDate}]:[]})})}),
+    find:(filter={})=>{const result=()=>report&&(filter.archivedAt===undefined||matches(report,{archivedAt:filter.archivedAt}))?[structuredClone(report)]:[];const query={select:()=>query,sort:()=>query,limit:()=>query,lean:async()=>result()};return query;},
   });
   const Setting=require('../src/models/Setting');
   Setting.init=async()=>{};
@@ -63,6 +63,7 @@ test('HTTP smoke test: app assets, protected routes, login, isolated upload and 
     res=await fetch(base+'/app.js');assert.equal(res.status,200);
     res=await fetch(base+'/api/status');assert.equal(res.status,200);const status=await res.json();assert.equal(status.user,null);assert.equal(status.smtp.user,'');assert.equal(status.mailFrom,'');assert.match(res.headers.get('cache-control'),/no-store/);
     assert.equal((await fetch(base+'/api/dashboard')).status,401);
+    assert.equal((await fetch(base+'/api/report/2026-12-12',{method:'DELETE'})).status,401);
     for(const route of ['preview','commit'])assert.equal((await fetch(base+'/api/tracker/'+route,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})).status,401);
     assert.equal((await fetch(base+'/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json',Origin:'https://wrong.example'},body:'{}'})).status,403);
     const login=async(password)=>fetch(base+'/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:admin.username,password})});
@@ -125,9 +126,18 @@ test('HTTP smoke test: app assets, protected routes, login, isolated upload and 
     assert.equal(report.rows.length,3);assert.equal(report.rows.find(r=>r.name==='Example Person').activityMailSent,true);assert.equal(revisions.length,1);
     res=await patch('/api/hr/reminder',{date:'2026-12-12',name:'Example Person',kind:'activity',action:'followup',status:'responded',note:'Synthetic response'});
     assert.equal(res.status,200);assert.equal(report.rows.find(r=>r.name==='Example Person').followups.activity.status,'responded');
-    res=await fetch(base+'/api/report/2026-12-12',{method:'DELETE',headers});assert.equal(res.status,200);assert.ok(report.archivedAt);assert.equal(report.rows.length,3);
+    const deleteReport=(expectedUpdatedAt)=>fetch(base+'/api/report/2026-12-12',{method:'DELETE',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify({expectedUpdatedAt})});
+    res=await deleteReport('bad');assert.equal(res.status,400);
+    res=await deleteReport('2026-12-01T00:00:00Z');assert.equal(res.status,409);assert.equal(report.archivedAt||null,null);
+    res=await deleteReport(report.updatedAt.toISOString());assert.equal(res.status,200);assert.ok(report.archivedAt);assert.equal(report.rows.length,3);
+    let dashboard=await (await fetch(base+'/api/dashboard?date=2026-12-12',{headers})).json();
+    assert.equal(dashboard.report,null);assert.equal(dashboard.trashed.reportDate,'2026-12-12');assert.equal(dashboard.summary.members,0);assert.ok(dashboard.rows.every(r=>r.hours===null));assert.equal(dashboard.availableDates.length,0);
+    const activeRange=await (await fetch(base+'/api/hr/range?from=2026-12-12&to=2026-12-12',{headers})).json();assert.equal(activeRange.days.length,0);
+    const trashRange=await (await fetch(base+'/api/hr/range?from=2026-12-12&to=2026-12-12&archived=only',{headers})).json();assert.equal(trashRange.days.length,1);assert.ok(trashRange.days[0].archivedAt);
     assert.equal((await post('/api/mail/preview',mailReq)).status,200);
+    assert.equal(mailCalls.length,1);
     res=await post('/api/report/2026-12-12/restore',{});assert.equal(res.status,200);assert.equal(report.archivedAt,null);
+    dashboard=await (await fetch(base+'/api/dashboard?date=2026-12-12',{headers})).json();assert.ok(dashboard.report);assert.equal(dashboard.trashed,null);assert.equal(dashboard.summary.members,3);
     assert.ok(auditEvents.some(e=>e.action==='report.archive'));
     res=await patch('/api/employees/bulk',{ids:employees.map(e=>e._id),patch:{exclude:true}});assert.equal(res.status,200);
     const bulk=auditEvents.find(e=>e.action==='employee.bulk');assert.equal(bulk.subject,'2 employees');assert.equal(bulk.details.employeeIds.length,2);assert.equal(bulk.details.employees[0].name,'Example Person');
