@@ -306,6 +306,11 @@ function FilterBar({filters,onChange,employees,includeStatus=true}){
     {includeStatus&&<Field label="Review status"><select value={filters.status||''} onChange={e=>onChange({...filters,status:e.target.value})}><option value="">All</option><option value="flagged">Below standard</option><option value="absent">Absent</option><option value="missing">Missing / invalid data</option><option value="exception">Exceptions</option><option value="pending">Pending emails</option><option value="sent">Emailed</option></select></Field>}
   </div>
 }
+function localFilter(rows,filters){
+  const search=String(filters.search||'').trim().toLowerCase();
+  return rows.filter(r=>(!search||[r.displayName,r.name,r.email,r.department,r.manager,r.teamLead].some(v=>String(v||'').toLowerCase().includes(search)))
+    &&['department','manager','teamLead'].every(k=>!filters[k]||r[k]===filters[k]));
+}
 function DateControl({date,setDate,dates=[]}){return <div className="hr-date-control"><Button aria-label="Previous date" onClick={()=>setDate(shift(date,-1))}>‹</Button><input type="date" aria-label="Report date" value={date} max={today()} onChange={e=>e.target.value&&setDate(e.target.value)}/><Button aria-label="Next date" disabled={date>=today()} onClick={()=>setDate(shift(date,1))}>›</Button>{dates.length>0&&<select aria-label="Saved report dates" value={dates.includes(date)?date:''} onChange={e=>e.target.value&&setDate(e.target.value)}><option value="">Saved dates</option>{dates.map(v=><option key={v} value={v}>{fmtDate(v)}</option>)}</select>}</div>}
 export default function App(){
   const [status,setStatus]=useState(null),[expired,setExpired]=useState(false),[page,setPage]=useState('dashboard');
