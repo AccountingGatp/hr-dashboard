@@ -44,9 +44,10 @@ function normalizeDays(days,employees,settings) {
         seen.get(k).dataIssues.push('Multiple source names matched the same employee');
         continue;
       }
+      const absent=r.absent===true&&r.hours===0&&!(r.dataIssues||[]).length;
       const row={name:emp?.name||r.name,sourceName:r.name,employeeId:id,hours:validMeasure(r.hours,24)?r.hours:null,
-        activity:validMeasure(r.activity,100)?r.activity:null,timeText:r.timeText||'',
-        dataIssues:[...new Set([...(r.dataIssues||[]),...(!validMeasure(r.hours,24)?['Invalid hours']:[]),...(!validMeasure(r.activity,100)?['Invalid activity']:[])])],
+        activity:validMeasure(r.activity,100)?r.activity:null,absent,timeText:r.timeText||'',
+        dataIssues:[...new Set([...(r.dataIssues||[]),...(!validMeasure(r.hours,24)?['Invalid hours']:[]),...(!absent&&!validMeasure(r.activity,100)?['Invalid activity']:[])])],
         policy:dayPolicy(emp,settings,day.reportDate)};
       seen.set(k,row);out.push(row);
     }

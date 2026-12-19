@@ -47,9 +47,11 @@ function evaluateRow(raw,emp,settings,date,report={},today=dateKey()) {
     leaveFraction:current.leaveFraction}:current;
   const issues=[...(raw.dataIssues||[])];
   const missing=raw.missing===true;
+  const noTime=raw.absent===true&&raw.hours===0&&!issues.length;
+  const absent=noTime&&!policy.exception;
   if(!missing&&!validMeasure(raw.hours,24))issues.push('Invalid working hours');
-  if(!missing&&!validMeasure(raw.activity,100))issues.push('Missing or invalid activity');
-  const blockedData=missing||issues.length>0;
+  if(!missing&&!noTime&&!validMeasure(raw.activity,100))issues.push('Missing or invalid activity');
+  const blockedData=missing||noTime||issues.length>0;
   const lowActivity=!policy.exception&&!blockedData&&raw.activity<policy.activityThreshold;
   const lowHours=!policy.exception&&!blockedData&&raw.hours<policy.hoursThreshold;
   const flagged=Boolean(lowActivity||lowHours);
@@ -57,7 +59,9 @@ function evaluateRow(raw,emp,settings,date,report={},today=dateKey()) {
   if(!emp)hold='Unmatched employee';
   else if((emp.status||'active')!=='active')hold=emp.status==='pending'?'Pending verification':'Inactive employee';
   else if(report?.archivedAt)hold='Archived report';
-  else if(report?.finalized===false||!validDate(date)||date>=today)hold='Workday not finalized';
+  else if(noTime)hold='No tracked time — no reminders';
+  else if(report?.finalized===false||!validDate(date))hold='Report not saved';
+  else if(date>=today)hold='Workday still in progress';
   else if(current.exception)hold=current.exception;
   else if(blockedData)hold=missing?'Missing tracking data':'Data requires review';
   else if(settings.emailsEnabled===false)hold='All emails paused';
@@ -90,7 +94,7 @@ function evaluateRow(raw,emp,settings,date,report={},today=dateKey()) {
     known:!!emp,email,policy,legacyPolicy:!raw.policy,employeeStatus:emp?(emp.status||'active'):'unmatched',
     department:policy.department||'',manager:policy.manager||'',teamLead:policy.teamLead||'',
     exclude:!!emp?.exclude,excludeActivity:!!emp?.excludeActivity,excludeHours:!!emp?.excludeHours,
-    missing,dataIssues:[...new Set(issues)],hold,exception:policy.exception,
+    missing,absent,dataIssues:[...new Set(issues)],hold,exception:policy.exception,
     lowActivity:!!lowActivity,lowHours:!!lowHours,flagged,flagReason:lowActivity&&lowHours?'both':lowActivity?'activity':lowHours?'hours':null,
     suppressed:flagged&&!needsActivityMail&&!needsHoursMail,skippedActivity:lowActivity&&activityOff,skippedHours:lowHours&&hoursOff,
     reason:needsActivityMail&&needsHoursMail?'both':needsActivityMail?'activity':needsHoursMail?'hours':null,

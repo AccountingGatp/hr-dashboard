@@ -28,6 +28,7 @@ function collect({ rows, thresholds, templates, report }, { kind, names, resend 
 
   const out = [];
   for (const r of rows) {
+    if (r.absent) continue; // absence is never a reminder recipient
     if (only && !only.has(r.name.toLowerCase())) continue;
     for (const k of wanted) {
       const sendable = k === 'activity' ? r.sendableActivity : r.sendableHours;

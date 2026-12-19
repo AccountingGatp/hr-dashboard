@@ -12,7 +12,7 @@ test('matches company email, includes inactive zero in weighted activity, preser
 });
 test('never matches by name; ambiguous or conflicting email/id requires verification',()=>{
  const a=mapRows([{...row,email:'unmatched@gatpsolutions.com',name:employee.name}],[employee],date,settings);
- assert.equal(a.rows.length,0);assert.equal(a.unmatched.length,1);
+ assert.equal(a.rows.length,1);assert.equal(a.rows[0].absent,true);assert.equal(a.unmatched.length,1);
  assert.equal(mapRows([row],[employee,{...employee,_id:'e2'}],date,settings).unmatched.length,1);
  assert.equal(mapRows([row],[{...employee,externalId:'99999999-1234-1234-1234-123456789abc'}],date,settings).unmatched.length,1);
  assert.throws(()=>mapRows([row,row],[employee],date,settings),/duplicate tracker identity/);
@@ -24,7 +24,7 @@ test('invalid metrics, open sessions, overlapping and missing measurements never
  }
  const manual=mapRows([{...row,active_seconds:0,inactive_seconds:28800}],[employee],date,settings);
  assert.equal(manual.rows[0].activity,0);assert.equal(manual.rows[0].hours,8);
- const empty=mapRows([],[employee],date,settings);assert.equal(empty.rows.length,0);assert.deepEqual(empty.missing,['HR Name']);
+ const empty=mapRows([],[employee],date,settings);assert.equal(empty.rows.length,1);assert.equal(empty.rows[0].hours,0);assert.equal(empty.rows[0].activity,null);assert.equal(empty.rows[0].absent,true);assert.deepEqual(empty.absent,['HR Name']);
 });
 test('Hubstaff reports, archived reports, unresolved emails are protected',()=>{
  assert.throws(()=>checkPrevious({source:'file',rows:[]}),/protected/);
@@ -136,4 +136,43 @@ test('inline employee add uses signed tracker identity, refreshes preview and pr
  await commit(result.preview.token,'admin');
  assert.equal(saved.rows.length,1);assert.equal(saved.rows[0].hours,8);assert.equal(saved.rows[0].employeeId,roster[0]._id);assert.equal(saved.finalized,true);
  assert.equal(events[0].action,'employee.create');assert.equal(events[1].action,'report.import');
+});
+
+test('no tracked time is absent but open zero-time sessions and genuine working time at zero activity are not',()=>{
+ const off={...employee,_id:'e2',name:'On Leave',email:'leave@gatpsolutions.com',leaves:[{date,fraction:1}]};
+ const inactive={...employee,_id:'e3',name:'Inactive',email:'inactive@gatpsolutions.com',status:'inactive'};
+ const pending={...employee,_id:'e4',name:'Pending',email:'pending@gatpsolutions.com',status:'pending'};
+ const future={...employee,_id:'e5',name:'Future hire',email:'future@gatpsolutions.com',joiningDate:'2026-12-19'};
+ const zero={...row,tracked_seconds:0,measured_seconds:0,active_seconds:0,inactive_seconds:0};
+ const m=mapRows([zero],[employee,off,inactive,pending,future],date,settings);
+ assert.deepEqual(m.absent,['HR Name']);assert.equal(m.rows.length,1);assert.deepEqual(m.rows[0].dataIssues,[]);
+ const open=mapRows([{...zero,has_open_entry:true}],[employee],date,settings);
+ assert.equal(open.rows[0].absent,false);assert.ok(open.rows[0].dataIssues.length>0);
+ assert.deepEqual(mapRows([{...row,active_seconds:0}],[employee],date,settings).absent,[]);
+ assert.throws(()=>mapRows([{...zero,active_seconds:10}],[employee],date,settings),/Invalid tracker measurement/);
+ assert.deepEqual(mapRows([],[employee],date,{...settings,holidays:[{date}]}).absent,[]);
+});
+
+test('all-absent fetch saves without tracked rows, overwrite correctly restores worked hours and preserves prior sent history',async(t)=>{
+ const {preview,commit}=require('../src/lib/trackerImport'),Report=require('../src/models/Report'),Revision=require('../src/models/ReportRevision'),Employee=require('../src/models/Employee'),Setting=require('../src/models/Setting'),Audit=require('../src/models/AuditEvent'),pg=require('pg');
+ const env=Object.fromEntries(['GATP_TRACKER_READ_URL','SESSION_SECRET'].map(k=>[k,process.env[k]]));
+ process.env.GATP_TRACKER_READ_URL='postgresql://gatp_hr_reader.test:example@aws-1-eu-west-1.pooler.supabase.com:6543/postgres';process.env.SESSION_SECRET='offline-absent-test';
+ t.after(()=>{for(const [k,v] of Object.entries(env)){if(v===undefined)delete process.env[k];else process.env[k]=v;}});
+ let latest=[],saved=null,tick=0;const revisions=[];
+ const originalClient=pg.Client;t.after(()=>{pg.Client=originalClient});pg.Client=class{async connect(){}async query(){return {rows:structuredClone(latest)}}async end(){}};
+ t.mock.method(Employee,'find',()=>({sort:()=>({lean:async()=>[employee]})}));
+ t.mock.method(Setting,'load',async()=>settings);
+ t.mock.method(Report,'findOne',()=>({lean:async()=>saved?structuredClone(saved):null}));
+ const stamp=()=>new Date(1800000000000+(++tick)*1000);
+ t.mock.method(Report,'create',async r=>{saved={...structuredClone(r),_id:'date',updatedAt:stamp()}});
+ t.mock.method(Report,'updateOne',async(_filter,update)=>{saved={...saved,...structuredClone(update.$set),updatedAt:stamp()};return {matchedCount:1}});
+ t.mock.method(Revision,'updateOne',async(_filter,update)=>{revisions.push(update.$setOnInsert);return {matchedCount:1}});
+ t.mock.method(Audit,'create',async()=>{});
+ const first=await preview(date,'admin');assert.ok(first.token);assert.deepEqual(first.absent,['HR Name']);assert.equal(saved,null);
+ await commit(first.token,'admin');assert.equal(saved.rows[0].absent,true);assert.equal(saved.rows[0].hours,0);
+ latest=[row];const worked=await preview(date,'admin');assert.equal(worked.replacing,true);assert.equal(worked.absent.length,0);
+ await commit(worked.token,'admin');assert.equal(saved.rows[0].absent,false);assert.equal(saved.rows[0].hours,8);
+ saved.rows[0].hoursMailSent=true;saved.rows[0].mailEvents=[{kind:'hours',status:'sent'}];saved.updatedAt=stamp();
+ latest=[];const again=await preview(date,'admin');await commit(again.token,'admin');
+ assert.equal(saved.rows[0].absent,true);assert.equal(saved.rows[0].hoursMailSent,true);assert.equal(saved.rows[0].mailEvents.length,1);assert.equal(revisions.length,2);
 });

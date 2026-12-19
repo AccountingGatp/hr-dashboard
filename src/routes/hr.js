@@ -20,11 +20,11 @@ function filterRows(rows,q) {
   const search=String(q.search||'').trim().toLowerCase();
   return rows.filter(r=>(!q.department||r.department===q.department)&&(!q.manager||r.manager===q.manager)&&(!q.teamLead||r.teamLead===q.teamLead)&&(!q.employeeId||r.employeeId===q.employeeId)
     &&(!search||[r.displayName,r.email,r.department,r.manager,r.teamLead].some(v=>String(v||'').toLowerCase().includes(search)))
-    &&(!q.status||q.status==='all'||(q.status==='flagged'&&r.flagged)||(q.status==='missing'&&(r.missing||r.dataIssues?.length))||(q.status==='exception'&&r.exception)||(q.status==='sent'&&r.mailSent)||(q.status==='pending'&&r.sendable)));
+    &&(!q.status||q.status==='all'||(q.status==='flagged'&&r.flagged)||(q.status==='absent'&&r.absent)||(q.status==='missing'&&(r.missing||r.dataIssues?.length))||(q.status==='exception'&&r.exception)||(q.status==='sent'&&r.mailSent)||(q.status==='pending'&&r.sendable)));
 }
 function compactRow(r) {
-  const {name,displayName,employeeId,department,manager,teamLead,email,hours,activity,activityThreshold,hoursThreshold,legacyPolicy,exception,missing,flagged,dataIssues,activityState,hoursState,mailSent}=r;
-  return {name,displayName,employeeId,department,manager,teamLead,email,hours,activity,activityThreshold,hoursThreshold,legacyPolicy,exception,missing,flagged,dataIssues,activityState,hoursState,mailSent};
+  const {name,displayName,employeeId,department,manager,teamLead,email,hours,activity,activityThreshold,hoursThreshold,legacyPolicy,exception,missing,absent,flagged,dataIssues,activityState,hoursState,mailSent,hold}=r;
+  return {name,displayName,employeeId,department,manager,teamLead,email,hours,activity,activityThreshold,hoursThreshold,legacyPolicy,exception,missing,absent,flagged,dataIssues,activityState,hoursState,mailSent,hold};
 }
 router.get('/range',async(req,res)=>{
   const data=await rangeData(range(req.query));
@@ -51,7 +51,7 @@ router.get('/export',async(req,res)=>{
   const rows=data.days.flatMap(d=>filterRows(d.rows,req.query).map(r=>({
     Date:d.reportDate,Employee:r.displayName,Department:r.department,Manager:r.manager,'Team lead':r.teamLead,
     'Worked hours':r.hours??'',Activity:r.activity??'','Expected hours':r.hoursThreshold,'Expected activity':r.activityThreshold,
-    Status:r.exception||(r.missing?'Missing data':(r.dataIssues||[]).length?'Review data':r.flagged?'Below standard':'Meets standard'),
+    Status:r.exception||(r.absent?'Absent':r.missing?'Missing data':(r.dataIssues||[]).length?'Review data':r.flagged?'Below standard':'Meets standard'),
     'Activity email':r.activityState,'Hours email':r.hoursState,'Report archived':d.archivedAt?'Yes':'No','Policy basis':r.legacyPolicy?'Current (legacy)':'Saved report',
   })));
   const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(rows),'Employee review');

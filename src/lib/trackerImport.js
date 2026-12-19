@@ -47,7 +47,7 @@ function mapRows(raw,employees,date,settings) {
     seenTracker.add(trackerId);emailCounts.set(email,(emailCounts.get(email)||0)+1);nameCounts.set(key(name),(nameCounts.get(key(name))||0)+1);
     const total=r.tracked_seconds,measured=r.measured_seconds,active=r.active_seconds,inactive=r.inactive_seconds;
     const number=v=>typeof v==='number'&&Number.isFinite(v)&&v>=0;
-    if(![total,measured,active,inactive].every(number)||total<=0||measured>total+0.01||active>measured+0.01||inactive>measured+0.01||typeof r.has_open_entry!=='boolean'||typeof r.has_overlap!=='boolean')throw fail('Invalid tracker measurement.',409);
+    if(![total,measured,active,inactive].every(number)||measured>total+0.01||active>measured+0.01||inactive>measured+0.01||typeof r.has_open_entry!=='boolean'||typeof r.has_overlap!=='boolean')throw fail('Invalid tracker measurement.',409);
     return {r,trackerId,email,name,total,measured,active,inactive};
   });
   for(const {r,trackerId,email,name,total,measured,active,inactive} of parsed){
@@ -63,26 +63,34 @@ function mapRows(raw,employees,date,settings) {
       unmatched.push({trackerId,email,name,canAdd,reason});continue;
     }
     seen.add(String(emp._id));
+    const zeroTime=total===0&&!r.has_open_entry&&!r.has_overlap;
     const issues=[];
     if(r.has_open_entry)issues.push('Open tracker session — refresh after it stops');
     if(r.has_overlap||total>86400)issues.push('Overlapping tracker intervals — review in tracker');
     const incomplete=total-measured>Math.max(5,total*0.01);
-    if(incomplete||!measured)issues.push('Incomplete activity measurement — refresh after synchronization');
-    const hrRow={name,employeeId:String(emp._id),hours:total<=86400?total/3600:null,activity:measured&&!incomplete&&!r.has_overlap?Math.min(100,Math.round(100*active/measured)):null,timeText:'',dataIssues:issues};
+    if(!zeroTime&&(incomplete||!measured))issues.push('Incomplete activity measurement — refresh after synchronization');
+    const hrRow={name,employeeId:String(emp._id),hours:total<=86400?total/3600:null,activity:measured&&!incomplete&&!r.has_overlap?Math.min(100,Math.round(100*active/measured)):null,absent:zeroTime,timeText:'',dataIssues:issues};
     mapped.push({row:hrRow,trackerId,email,inactiveSeconds:inactive});
   }
+  // A successful daily query is an attendance snapshot. Include expected HR
+  // employees omitted by the tracker aggregate (no recorded time), not people
+  // on leave, holidays, inactive or pending. Persist the snapshot on confirmation.
+  for(const emp of employees){
+    if(seen.has(String(emp._id))||dayPolicy(emp,settings,date).exception)continue;
+    mapped.push({row:{name:emp.name,employeeId:String(emp._id),hours:0,activity:null,absent:true,timeText:'',dataIssues:[]},trackerId:null,email:emailKey(emp.email),inactiveSeconds:0});
+  }
   const normalized=mapped.length?normalizeDays([{reportDate:date,rows:mapped.map(x=>x.row)}],employees,settings).days[0].rows:[];
-  return {rows:normalized,unmatched,mapped,missing:employees.filter(e=>!dayPolicy(e,settings,date).exception&&!seen.has(String(e._id))).map(e=>e.name)};
+  return {rows:normalized,unmatched,mapped,absent:normalized.filter(r=>r.absent&&!r.policy.exception).map(r=>r.name)};
 }
 function checkPrevious(previous) {
   if(previous&&!previous.archivedAt&&previous.source!==SOURCE)throw fail('This date already has a Hubstaff/file report. It is protected; choose a tracker-only date.',409);
   if(previous?.rows?.some(r=>r.activityMailClaim||r.hoursMailClaim))throw fail('Resolve in-progress or uncertain emails before refreshing this date.',409);
 }
-const fingerprint=mapped=>digest({rows:mapped.rows,unmatched:mapped.unmatched,missing:mapped.missing});
+const fingerprint=mapped=>digest({rows:mapped.rows,unmatched:mapped.unmatched,absent:mapped.absent});
 function buildPreview({date,actor,raw,previous,employees,settings,fetchedAt}){
   const mapped=mapRows(raw,employees,date,settings);
   const snapshot={actor,date,raw,fetchedAt,expectedVersion:version(previous),fingerprint:fingerprint(mapped)};
-  return {date,source:SOURCE,fetchedAt,replacing:!!previous,fromTrash:!!previous?.archivedAt,previousSource:previous?.source||null,previousFetchedAt:previous?.trackerFetchedAt||previous?.uploadedAt||null,rows:mapped.rows.map((r,i)=>({...r,inactiveSeconds:mapped.mapped[i].inactiveSeconds})),unmatched:mapped.unmatched,missing:mapped.missing,
+  return {date,source:SOURCE,fetchedAt,replacing:!!previous,fromTrash:!!previous?.archivedAt,previousSource:previous?.source||null,previousFetchedAt:previous?.trackerFetchedAt||previous?.uploadedAt||null,rows:mapped.rows.map((r,i)=>({...r,inactiveSeconds:mapped.mapped[i].inactiveSeconds})),unmatched:mapped.unmatched,absent:mapped.absent,
     existing:previous?.rows.length||0,token:mapped.rows.length&&!mapped.unmatched.length?issue('tracker-import',snapshot):null,
     employeeReviewToken:mapped.unmatched.some(r=>r.canAdd)?issue('tracker-employee-add',snapshot):null};
 }
@@ -127,6 +135,6 @@ async function commit(token,actor) {
   // Preserve prior versions and mail events.
   await saveReport(p.date,'GATP Time Tracker',mapped.rows,{source:SOURCE,merge:false,protectHistory:true,expectedVersion:p.expectedVersion,actor,finalized:true,restoreArchived:!!previous?.archivedAt,trackerFetchedAt:p.fetchedAt||new Date().toISOString()});
   await audit(actor,'report.import',p.date,{filename:'GATP Time Tracker',rows:mapped.rows.length,replaced:!!previous,restoredFromTrash:!!previous?.archivedAt,finalized:true});
-  return {ok:true,date:p.date,count:mapped.rows.length,replaced:!!previous,restoredFromTrash:!!previous?.archivedAt,fetchedAt:p.fetchedAt||null};
+  return {ok:true,date:p.date,count:mapped.rows.length,absent:mapped.absent.length,replaced:!!previous,restoredFromTrash:!!previous?.archivedAt,fetchedAt:p.fetchedAt||null};
 }
 module.exports={configured,validateDate,readConfig,fetchTracker,mapRows,checkPrevious,preview,addEmployee,commit};

@@ -18,6 +18,7 @@ const RowSchema = new mongoose.Schema(
     sourceName: { type: String, default: '' },
     employeeId: { type: String, default: '' },
     policy: { type: mongoose.Schema.Types.Mixed, default: undefined },
+    absent: { type: Boolean, default: false }, // no tracked time at successful fetch
     dataIssues: { type: [String], default: [] },
     mailEvents: { type: [mongoose.Schema.Types.Mixed], default: [] },
     followups: { type: mongoose.Schema.Types.Mixed, default: undefined },

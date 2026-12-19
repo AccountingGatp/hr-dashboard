@@ -138,6 +138,22 @@ test('HTTP smoke test: app assets, protected routes, login, isolated upload and 
     assert.equal(mailCalls.length,1);
     res=await post('/api/report/2026-12-12/restore',{});assert.equal(res.status,200);assert.equal(report.archivedAt,null);
     dashboard=await (await fetch(base+'/api/dashboard?date=2026-12-12',{headers})).json();assert.ok(dashboard.report);assert.equal(dashboard.trashed,null);assert.equal(dashboard.summary.members,3);
+    // An approved hours reminder becomes invalid as soon as a tracker refresh
+    // changes this employee to absent. Absence is visible in both reports/export.
+    const hoursReq={date:mailReq.date,kind:'hours',names:['Example Person']};
+    // In production Mongoose populates this field; the in-memory test model does not.
+    report.rows.find(r=>r.name==='Example Person').hoursMailSent=false;
+    const hoursPreview=await (await post('/api/mail/preview',hoursReq)).json();assert.equal(hoursPreview.previews.length,1);
+    const originalReport=structuredClone(report);
+    report.source='gatp_tracker';const absentRow=report.rows.find(r=>r.name==='Example Person');
+    Object.assign(absentRow,{hours:0,activity:null,absent:true,dataIssues:[]});report.updatedAt=new Date(Date.now()+1000);
+    const absentPreview=await (await post('/api/mail/preview',hoursReq)).json();assert.equal(absentPreview.previews.length,0);
+    const staleDelivery=await (await post('/api/mail/send',{date:mailReq.date,kind:'hours',approvals:[hoursPreview.previews[0].approval]})).json();assert.equal(staleDelivery.skipped.length,1);assert.equal(mailCalls.length,1);
+    const absenceRange=await (await fetch(base+'/api/hr/range?from=2026-12-12&to=2026-12-12&detailDate=2026-12-12&status=absent',{headers})).json();
+    assert.equal(absenceRange.days[0].summary.absent,1);assert.equal(absenceRange.days[0].rows[0].absent,true);assert.equal(absenceRange.days[0].rows[0].hours,0);
+    const ex=await fetch(base+'/api/hr/export?from=2026-12-12&to=2026-12-12&status=absent',{headers});assert.equal(ex.status,200);
+    const xlsx=require('xlsx'),wb=xlsx.read(Buffer.from(await ex.arrayBuffer()),{type:'buffer'}), exported=xlsx.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]]);assert.equal(exported[0].Status,'Absent');assert.equal(exported[0]['Worked hours'],0);
+    Object.assign(report,originalReport);rows=report.rows;
     assert.ok(auditEvents.some(e=>e.action==='report.archive'));
     res=await patch('/api/employees/bulk',{ids:employees.map(e=>e._id),patch:{exclude:true}});assert.equal(res.status,200);
     const bulk=auditEvents.find(e=>e.action==='employee.bulk');assert.equal(bulk.subject,'2 employees');assert.equal(bulk.details.employeeIds.length,2);assert.equal(bulk.details.employees[0].name,'Example Person');

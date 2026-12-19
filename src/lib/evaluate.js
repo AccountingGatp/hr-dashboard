@@ -6,8 +6,8 @@ const round=(n,d=2)=>Math.round(n*10**d)/10**d;
 const avg=vals=>vals.length?round(vals.reduce((s,x)=>s+x,0)/vals.length):null;
 function summarize(rows) {
   const count=fn=>rows.filter(fn).length;
-  const valid=rows.filter(r=>!r.missing&&!r.dataIssues.length&&!r.exception);
-  return {members:count(r=>!r.missing),active:count(r=>r.employeeStatus==='active'),
+  const valid=rows.filter(r=>!r.missing&&!r.absent&&!r.dataIssues.length&&!r.exception);
+  return {members:count(r=>!r.missing&&!r.absent),absent:count(r=>r.absent),active:count(r=>r.employeeStatus==='active'),
     expected:count(r=>!r.exception),flagged:count(r=>r.flagged),lowActivity:count(r=>r.lowActivity),lowHours:count(r=>r.lowHours),
     missingData:count(r=>!r.exception&&(r.missing||r.dataIssues.length>0)),leave:count(r=>r.policy?.leaveFraction>0),
     sendable:count(r=>r.sendable),excluded:count(r=>r.suppressed),partlyExcluded:count(r=>!r.suppressed&&(r.skippedActivity||r.skippedHours)),
@@ -68,6 +68,6 @@ async function buildMemberHistory(name,{limit=90}={}) {
   const data=await rangeData({limit:366});
   const points=data.days.flatMap(d=>d.rows.filter(r=>r.employeeId===name||r.name.toLowerCase()===String(name).toLowerCase()||r.displayName.toLowerCase()===String(name).toLowerCase()).map(r=>({...r,reportDate:d.reportDate}))).slice(0,limit).reverse();
   return {name,points,thresholds:data.thresholds,totals:{days:points.length,daysFlagged:points.filter(p=>p.flagged).length,
-    emails:points.filter(p=>p.mailSent).length,avgActivity:avg(points.map(p=>p.activity).filter(Number.isFinite)),avgHours:avg(points.map(p=>p.hours).filter(Number.isFinite))}};
+    emails:points.filter(p=>p.mailSent).length,avgActivity:avg(points.filter(p=>!p.absent).map(p=>p.activity).filter(Number.isFinite)),avgHours:avg(points.filter(p=>!p.absent).map(p=>p.hours).filter(Number.isFinite))}};
 }
 module.exports={buildDashboard,buildHistory,buildMemberHistory,isEmail,rangeData,reportRows,summarize};

@@ -4,7 +4,7 @@ const {sendEmail}=require('./mailer');
 async function deliverOne(report,target,cc,resend=false,expectedSentAt,actor='system') {
   const {name,kind,email,subject,text,html}=target,field=kind+'Mail';
   const token=crypto.randomUUID();
-  const row={name,[field+'Claim']:{$in:[null,'']},[field+'Sent']:{$ne:true}};
+  const row={name,absent:{$ne:true},[field+'Claim']:{$in:[null,'']},[field+'Sent']:{$ne:true}};
   // Sent mail can never be re-sent through the normal reminder queue.
   row.$or=[{mailSent:{$ne:true}},{[field+'Sent']:{$exists:true}}];
   row['skips.'+kind]={$exists:false};

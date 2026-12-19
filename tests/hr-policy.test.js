@@ -117,3 +117,19 @@ test('Legacy bulk audit IDs are summarized and newer names are preserved, withou
   assert.equal(describeAudit({action:'employee.update',subject:a,details:{after:{manager:'Manager A'}}},map).subject,'Example One');
   assert.equal(describeAudit({action:'employee.import',subject:'Upload employee review',details:{added:['A'],ignored:['B']}}).summary,'1 added for verification · 1 not added');
 });
+
+test('absence is not low hours or low activity; no reminder can be approved, including already-emailed corrections',()=>{
+ const absent={...raw,hours:0,activity:null,absent:true};
+ const r=evaluate(base,settings,absent,{source:'gatp_tracker',finalized:true});
+ assert.equal(r.absent,true);assert.deepEqual(r.dataIssues,[]);assert.equal(r.flagged,false);assert.equal(r.sendable,false);assert.equal(r.sendableActivity,false);assert.equal(r.sendableHours,false);assert.equal(r.hold,'No tracked time — no reminders');
+ assert.equal(evaluate(base,settings,absent,{finalized:true},today).sendable,false);
+ const sent=evaluate(base,settings,{...absent,hoursMailSent:true});
+ assert.equal(sent.hoursMailSent,true);assert.equal(sent.sendable,false);
+ const leave=evaluate({...base,leaves:[{date,fraction:1}]},settings,absent);
+ assert.equal(leave.absent,false);assert.equal(leave.exception,'Full-day leave');assert.equal(leave.sendable,false);
+ const working=evaluate(base,settings,{...raw,hours:4,activity:0});
+ assert.equal(working.absent,false);assert.equal(working.pendingActivity,true);assert.equal(working.pendingHours,true);
+ const {summarize,reportRows}=require('../src/lib/evaluate');
+ const s=summarize([r,working]);assert.equal(s.absent,1);assert.equal(s.members,1);assert.equal(s.avgHours,4);assert.equal(s.avgActivity,0);assert.equal(s.missingData,0);
+ const saved=reportRows({source:'gatp_tracker',rows:[absent]},[base],settings,date);assert.equal(saved[0].absent,true);assert.equal(saved[0].sendable,false);
+});
