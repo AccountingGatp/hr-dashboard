@@ -61,6 +61,7 @@ router.get('/member/:name/history', async (req, res, next) => {
  */
 // Both routes are behind the existing HR authentication middleware.
 router.post('/tracker/preview',async(req,res)=>res.json(await trackerImport.preview(req.body.date,req.user)));
+router.post('/tracker/employee/add',async(req,res)=>res.status(201).json(await trackerImport.addEmployee(req.body.token,req.body.trackerId,req.user)));
 router.post('/tracker/commit',async(req,res)=>res.json(await trackerImport.commit(req.body.token,req.user)));
 router.post('/upload/preview',upload.single('file'),async(req,res)=>{
   if(!req.file)return res.status(400).json({error:'Choose a file first.'});

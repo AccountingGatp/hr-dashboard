@@ -502,3 +502,5 @@ textarea {
   .hr-table th,.hr-table td{display:table-cell;width:auto;vertical-align:middle;text-align:left;padding:10px 11px}
   .hr-table tbody td::before{display:none;content:none}
 }
+
+.hr-employee-match{padding:16px;border:1px solid #dae7df;border-radius:10px;background:#f5faf7}.hr-match-heading{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:14px;flex-wrap:wrap}.hr-match-heading h3{margin:0 0 5px;font-size:15px}.hr-match-heading p{font-size:12px;line-height:1.6;color:#5e756c;margin:0;max-width:700px}.hr-employee-match .hr-table-wrap{background:#fff}.hr-employee-match .hr-table th:last-child,.hr-employee-match .hr-table td:last-child{text-align:right}.hr-employee-match .hr-table td:last-child{white-space:nowrap}

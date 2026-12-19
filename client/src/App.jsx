@@ -331,7 +331,7 @@ export default function App(){
     <main className="hr-main"><header className="hr-topbar"><div><div className="hr-breadcrumb">Aetius HR / {pages.find(p=>p[0]===page)?.[1]}</div><h1>{pages.find(p=>p[0]===page)?.[1]}</h1></div><div className="hr-top-actions">{current?.thresholds?.emailsEnabled===false?<Chip value="Paused"/>:<span className="hr-manual"><i/>Manual email approval</span>}<Button onClick={()=>refresh()}>↻ Refresh</Button></div></header>
       {(page==='dashboard'||page==='email')&&<div className="hr-datebar hr-datebar-surface"><div><div className="hr-field-label">Report date</div><DateControl date={date||today()} setDate={setDate} dates={dash?.availableDates||[]}/></div><div className="hr-datebar-status">{loading?<span className="hr-muted">Refreshing…</span>:<Chip value={current?.report?(current.report.finalized?'Finalized':'Draft'):current?.trashed?'In Trash':'No report'}/>}</div></div>}
       {page==='dashboard'&&<Dashboard dash={current} date={date} employees={employees} loading={loading} go={go} say={say} refresh={refresh}/>}
-      {page==='import'&&<FetchData trackerConfigured={status.trackerConfigured} date={date||today()} say={say} onSaved={d=>{setDate(d);refresh(d)}} go={go}/>}
+      {page==='import'&&<FetchData trackerConfigured={status.trackerConfigured} date={date||today()} onRosterChanged={()=>refresh()} say={say} onSaved={d=>{setDate(d);refresh(d)}} go={go}/>}
       {page==='employees'&&<Employees employees={employees} say={say} refresh={refresh}/>}
       {page==='calendar'&&<Calendar employees={employees} say={say} refresh={refresh}/>}
       {page==='email'&&<EmailCentre dash={current} date={date} say={say} refresh={refresh} go={go}/>}
@@ -379,14 +379,14 @@ function Dashboard({dash,date,employees,loading,go,say,refresh}){
     {action&&<ReportActionDialog {...action} say={say} onClose={()=>setAction(null)} onDone={()=>refresh(date)}/>}
   </>
 }
-function FetchData({date,say,onSaved,go,trackerConfigured}){
+function FetchData({date,say,onSaved,onRosterChanged,go,trackerConfigured}){
   const [method,setMethod]=useState('tracker');
   return <>
     <div className="hr-fetch-tabs" role="group" aria-label="Data source"><button aria-pressed={method==='tracker'} className={method==='tracker'?'active':''} onClick={()=>setMethod('tracker')}><strong>GATP Time Tracker</strong><small>Fetch directly from the tracker</small></button><button aria-pressed={method==='file'} className={method==='file'?'active':''} onClick={()=>setMethod('file')}><strong>Upload a file</strong><small>Import existing CSV or Excel reports</small></button></div>
-    {method==='tracker'?<TrackerImportPanel initialDate={date} configured={trackerConfigured} say={say} onSaved={onSaved} go={go}/>:<ImportReports say={say} onSaved={onSaved} go={go}/>}
+    {method==='tracker'?<TrackerImportPanel initialDate={date} configured={trackerConfigured} say={say} onSaved={onSaved} onRosterChanged={onRosterChanged} go={go}/>:<ImportReports say={say} onSaved={onSaved} go={go}/>}
   </>
 }
-function TrackerImportPanel({initialDate,say,onSaved,go,configured}){
+function TrackerImportPanel({initialDate,say,onSaved,onRosterChanged,go,configured}){
   const [date,setDate]=useState(initialDate||today()),[preview,setPreview]=useState(null),[error,setError]=useState('');
   const [busy,run]=useTask(say);
   function choose(d){setDate(d);setPreview(null);setError('')}
@@ -395,6 +395,7 @@ function TrackerImportPanel({initialDate,say,onSaved,go,configured}){
     try{setPreview(await api('/api/tracker/preview',{method:'POST',body:{date}}))}
     catch(e){setError(e.message);throw e}
   }
+  async function addEmployee(candidate){const result=await api('/api/tracker/employee/add',{method:'POST',body:{token:preview.employeeReviewToken,trackerId:candidate.trackerId}});setPreview(result.preview);say(result.employee.name+' added to HR. Pending verification.');onRosterChanged?.()}
   async function save(){const r=await api('/api/tracker/commit',{method:'POST',body:{token:preview.token}});setPreview(null);onSaved(r.date);say(r.restoredFromTrash?'Fresh tracker report saved; the date is active again.':r.replaced?'Latest tracker data replaced the earlier report.':r.count+' tracker records saved.');go('dashboard',r.date)}
   const unmatched=preview?.unmatched||[],missing=preview?.missing||[],rows=preview?.rows||[];
   return <>
@@ -406,8 +407,8 @@ function TrackerImportPanel({initialDate,say,onSaved,go,configured}){
     {preview&&<Panel title={'Preview · '+fmtDate(preview.date)} description={'Fetched '+fmtTrackerWhen(preview.fetchedAt)} actions={<Chip value="Draft"/>}>
       <div className="hr-metrics three hr-fetch-metrics">{[['Matched employees',rows.length],['Not matched',unmatched.length],['Missing employees',missing.length]].map(([label,value])=><div className="hr-metric" key={label}><span>{label}</span><strong>{value}</strong></div>)}</div>
       {preview.replacing&&<div className="hr-notice hr-compact-notice"><span><strong>{preview.fromTrash?'Replace report in Trash':'Replace existing report'}</strong>{preview.fromTrash?'The date will return to active HR reports using the latest tracker totals.':'The latest totals will replace the earlier report, not append to it.'} Previous version and email history are retained.{preview.previousFetchedAt?' Last saved: '+fmtTrackerWhen(preview.previousFetchedAt)+'.':''}</span></div>}
-      {unmatched.length>0&&<div className="hr-match-section"><div className="hr-notice"><span><strong>Match these employees before saving</strong>Check company email addresses or tracker IDs in the HR employee directory.</span><Button disabled={busy} onClick={()=>go('employees')}>Open employees</Button></div><Table headers={['Tracker employee','Company email','Tracker ID']}>{unmatched.map(r=><tr key={r.trackerId}><td>{r.name}</td><td>{r.email}</td><td style={{overflowWrap:'anywhere'}}>{r.trackerId}</td></tr>)}</Table></div>}
-      <Table headers={['Employee','Hours','Activity','Inactive time','Review']} empty={!rows.length?'No matched tracking records for this date.':null}>{rows.map(r=><tr key={r.employeeId}><td><strong>{r.name}</strong></td><td>{hrs(r.hours)}</td><td>{r.activity==null?'—':r.activity+'%'}</td><td>{hrs(r.inactiveSeconds/3600)}</td><td>{r.dataIssues?.length?<span className="hr-negative">{r.dataIssues.join('; ')}</span>:<Chip value="Ready"/>}</td></tr>)}</Table>
+      {unmatched.length>0&&<section className="hr-match-section hr-employee-match"><div className="hr-match-heading"><div><h3>Employees not matched to HR</h3><p>Add new tracker employees directly. Their name, company email and tracker ID will be saved in HR as pending verification. Existing employees with a conflicting identity must be reviewed first.</p></div>{unmatched.some(r=>!r.canAdd)&&<Button disabled={busy} onClick={()=>go('employees')}>Review employees</Button>}</div><Table headers={['Employee','Company email','Status','Action']}>{unmatched.map(r=><tr key={r.trackerId}><td><strong>{r.name}</strong></td><td>{r.email}</td><td><Chip value={r.canAdd?'New employee':'Review data'}/><small>{r.reason}</small></td><td>{r.canAdd?<Button variant="primary" disabled={busy||!preview.employeeReviewToken} onClick={()=>run(()=>addEmployee(r))}>+ Add employee</Button>:<Button disabled={busy} onClick={()=>go('employees')}>Review</Button>}</td></tr>)}</Table></section>}
+      <Table headers={['Employee','Hours','Activity','Inactive time','Review']} empty={!rows.length?'No matched tracking records for this date.':null}>{rows.map(r=><tr key={r.employeeId}><td><strong>{r.name}</strong></td><td>{hrs(r.hours)}</td><td>{r.activity==null?'—':r.activity+'%'}</td><td>{hrs(r.inactiveSeconds/3600)}</td><td>{r.dataIssues?.length?<span className="hr-negative">{r.dataIssues.join('; ')}</span>:<Chip value={r.policy?.exception||'Ready'}/>}</td></tr>)}</Table>
       {missing.length>0&&<details className="hr-missing-details"><summary>{missing.length} expected employees have no tracker data</summary><p>{missing.join(', ')}. Missing data is not treated as zero hours.</p></details>}
       <div className="hr-fetch-footer"><span className="hr-muted">Saved reports are drafts until finalized. No emails are sent.</span><div className="hr-actions"><Button disabled={busy} onClick={()=>setPreview(null)}>Discard preview</Button><Button variant="primary" disabled={busy||!preview.token} onClick={()=>run(save)}>{busy?'Working…':preview.fromTrash?'Save fresh report':preview.replacing?'Replace HR report':'Save HR report'}</Button></div></div>
     </Panel>}

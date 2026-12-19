@@ -98,3 +98,42 @@ test('same-date refresh replaces the daily snapshot, preserves deliveries, rejec
  assert.deepEqual(saved.get(earlierDate),unrelated);
  await assert.rejects(commit(trashed.token,'admin'),/report has changed/i);assert.equal(events.length,3);
 });
+
+test('new tracker employee classification rejects duplicate identities and name aliases',()=>{
+ const missing=mapRows([row],[],date,settings);
+ assert.equal(missing.unmatched[0].canAdd,true);
+ const alias={...employee,name:'Other Name',email:'other@gatpsolutions.com',aliases:['tracker name']};
+ assert.equal(mapRows([row],[alias],date,settings).unmatched[0].canAdd,false);
+ const another={...row,tracker_id:'99999999-1234-1234-1234-123456789abc',name:'Different Name'};
+ assert.equal(mapRows([row,another],[],date,settings).unmatched.every(r=>!r.canAdd),true);
+ assert.throws(()=>mapRows([{...row,tracked_seconds:-1}],[],date,settings),/Invalid tracker measurement/);
+});
+
+test('inline employee add uses signed tracker identity, refreshes preview and preserves HR report until commit',async(t)=>{
+ const {preview,addEmployee,commit}=require('../src/lib/trackerImport'),Report=require('../src/models/Report'),Employee=require('../src/models/Employee'),Setting=require('../src/models/Setting'),Audit=require('../src/models/AuditEvent'),pg=require('pg');
+ const roster=[],events=[];let saved=null,reads=0;
+ const env=Object.fromEntries(['GATP_TRACKER_READ_URL','SESSION_SECRET'].map(k=>[k,process.env[k]]));
+ process.env.GATP_TRACKER_READ_URL='postgresql://gatp_hr_reader.test:example@aws-1-eu-west-1.pooler.supabase.com:6543/postgres';process.env.SESSION_SECRET='offline-inline-add-test';
+ t.after(()=>{for(const [k,v] of Object.entries(env)){if(v===undefined)delete process.env[k];else process.env[k]=v;}});
+ const originalClient=pg.Client;t.after(()=>{pg.Client=originalClient});pg.Client=class{async connect(){} async query(){reads++;return {rows:[row]}} async end(){}};
+ t.mock.method(Employee,'find',()=>({sort:()=>({lean:async()=>structuredClone(roster)})}));
+ t.mock.method(Employee,'create',async e=>{assert.ok(/^[a-f0-9]{24}$/.test(e._id));assert.ok(!roster.some(r=>r.lookupName===e.lookupName||r.externalId===e.externalId));roster.push(structuredClone(e));return e;});
+ t.mock.method(Setting,'load',async()=>settings);
+ t.mock.method(Report,'findOne',()=>({lean:async()=>saved}));
+ t.mock.method(Report,'create',async r=>{saved=structuredClone(r)});
+ t.mock.method(Audit,'create',async r=>events.push(r));
+ const initial=await preview(date,'admin');
+ assert.equal(initial.rows.length,0);assert.equal(initial.token,null);assert.ok(initial.employeeReviewToken);assert.equal(initial.unmatched[0].canAdd,true);assert.equal(roster.length,0);
+ await assert.rejects(addEmployee(initial.employeeReviewToken,id,'another-admin'),/Fetch the report/);
+ await assert.rejects(addEmployee(initial.employeeReviewToken+'tamper',id,'admin'),/Fetch the report/);
+ await assert.rejects(addEmployee(initial.employeeReviewToken,'99999999-1234-1234-1234-123456789abc','admin'),/already matched or conflicts/);
+ assert.equal(roster.length,0);assert.equal(saved,null);
+ const result=await addEmployee(initial.employeeReviewToken,id,'admin');
+ assert.equal(roster.length,1);assert.equal(roster[0].email,row.email);assert.equal(roster[0].name,row.name);assert.equal(roster[0].externalId,id);assert.equal(roster[0].status,'pending');
+ assert.equal(result.preview.fetchedAt,initial.fetchedAt);assert.equal(result.preview.unmatched.length,0);assert.equal(result.preview.rows[0].hours,8);assert.equal(result.preview.rows[0].policy.exception,'Pending verification');assert.ok(result.preview.token);assert.equal(saved,null);assert.equal(reads,1);
+ await assert.rejects(addEmployee(initial.employeeReviewToken,id,'admin'),/mappings or rules changed/);
+ assert.equal(roster.length,1);
+ await commit(result.preview.token,'admin');
+ assert.equal(saved.rows.length,1);assert.equal(saved.rows[0].hours,8);assert.equal(saved.rows[0].employeeId,roster[0]._id);assert.equal(saved.finalized,false);
+ assert.equal(events[0].action,'employee.create');assert.equal(events[1].action,'report.import');
+});
