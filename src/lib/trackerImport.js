@@ -122,10 +122,11 @@ async function commit(token,actor) {
   const mapped=mapRows(p.raw,employees,p.date,settings);
   if(mapped.unmatched.length||!mapped.rows.length||fingerprint(mapped)!==p.fingerprint)throw fail('Employee mappings or rules changed. Fetch again.',409);
   if(previous?.rows?.some(old=>mapped.rows.some(r=>old.name===r.name&&old.employeeId&&old.employeeId!==r.employeeId)))throw fail('Employee mapping conflicts with the saved report. Review the employee directory.',409);
-  // Always save a draft. Explicit HR finalization is separate, as with
-  // existing imported reports. Preserve prior versions and mail events.
-  await saveReport(p.date,'GATP Time Tracker',mapped.rows,{source:SOURCE,merge:false,protectHistory:true,expectedVersion:p.expectedVersion,actor,finalized:false,restoreArchived:!!previous?.archivedAt,trackerFetchedAt:p.fetchedAt||new Date().toISOString()});
-  await audit(actor,'report.import',p.date,{filename:'GATP Time Tracker',rows:mapped.rows.length,replaced:!!previous,restoredFromTrash:!!previous?.archivedAt,finalized:false});
+  // Confirmation saves directly to active HR reports. Today's data and
+  // incomplete or invalid measurements remain ineligible for emails under policy.
+  // Preserve prior versions and mail events.
+  await saveReport(p.date,'GATP Time Tracker',mapped.rows,{source:SOURCE,merge:false,protectHistory:true,expectedVersion:p.expectedVersion,actor,finalized:true,restoreArchived:!!previous?.archivedAt,trackerFetchedAt:p.fetchedAt||new Date().toISOString()});
+  await audit(actor,'report.import',p.date,{filename:'GATP Time Tracker',rows:mapped.rows.length,replaced:!!previous,restoredFromTrash:!!previous?.archivedAt,finalized:true});
   return {ok:true,date:p.date,count:mapped.rows.length,replaced:!!previous,restoredFromTrash:!!previous?.archivedAt,fetchedAt:p.fetchedAt||null};
 }
 module.exports={configured,validateDate,readConfig,fetchTracker,mapRows,checkPrevious,preview,addEmployee,commit};

@@ -65,6 +65,8 @@ test('Inactive, pending, missing, draft, holiday and leave cannot be accidentall
   assert.equal(evaluate(base,settings,raw,{finalized:false}).sendable,false);
   assert.equal(evaluate(base,settings,raw,{archivedAt:new Date()}).sendable,false);
   assert.equal(evaluate(base,settings,raw,{},today).sendable,false);
+  assert.equal(evaluate(base,settings,raw,{finalized:true},today).sendable,false);
+  assert.equal(evaluate(base,settings,{...raw,dataIssues:['Open tracker session']},{finalized:true},date).sendable,false);
 });
 test('Individual thresholds, historical snapshots, half-days and corrected calendar exceptions',()=>{
   const emp={...base,hoursThreshold:6,activityThreshold:30};

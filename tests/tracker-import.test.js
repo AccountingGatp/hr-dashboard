@@ -72,7 +72,7 @@ test('same-date refresh replaces the daily snapshot, preserves deliveries, rejec
  const first=await preview(date,'admin');
  assert.equal(first.replacing,false);assert.equal(first.rows[0].hours,5);
  const firstSave=await commit(first.token,'admin');
- assert.equal(firstSave.replaced,false);assert.equal(saved.get(date).rows.length,1);assert.equal(saved.get(date).rows[0].hours,5);assert.equal(saved.get(date).finalized,false);
+ assert.equal(firstSave.replaced,false);assert.equal(saved.get(date).rows.length,1);assert.equal(saved.get(date).rows[0].hours,5);assert.equal(saved.get(date).finalized,true);
  // Simulate an independent HR delivery-history update before later fetches.
  const prior=saved.get(date);prior.rows[0].activityMailSent=true;prior.rows[0].mailEvents=[{kind:'activity',sentAt:'2026-12-18T12:00:00Z'}];prior.updatedAt=stamp();
  const stale=await preview(date,'admin');assert.equal(stale.replacing,true);
@@ -94,9 +94,9 @@ test('same-date refresh replaces the daily snapshot, preserves deliveries, rejec
  const fresh=await preview(date,'admin');assert.equal(fresh.fromTrash,true);assert.equal(fresh.rows[0].hours,7);
  const restored=await commit(fresh.token,'admin');assert.equal(restored.restoredFromTrash,true);
  assert.equal(saved.get(date).archivedAt,null);assert.equal(saved.get(date).rows[0].hours,7);assert.equal(saved.get(date).rows[0].activityMailSent,true);
- assert.equal(saved.get(date).finalized,false);assert.equal(revisions.length,2);assert.ok(revisions[1].report.archivedAt);
+ assert.equal(saved.get(date).finalized,true);assert.equal(revisions.length,2);assert.ok(revisions[1].report.archivedAt);
  assert.deepEqual(saved.get(earlierDate),unrelated);
- await assert.rejects(commit(trashed.token,'admin'),/report has changed/i);assert.equal(events.length,3);
+ await assert.rejects(commit(trashed.token,'admin'),/report has changed/i);assert.equal(events.length,3);assert.ok(events.every(e=>e.details.finalized===true));
 });
 
 test('new tracker employee classification rejects duplicate identities and name aliases',()=>{
@@ -134,6 +134,6 @@ test('inline employee add uses signed tracker identity, refreshes preview and pr
  await assert.rejects(addEmployee(initial.employeeReviewToken,id,'admin'),/mappings or rules changed/);
  assert.equal(roster.length,1);
  await commit(result.preview.token,'admin');
- assert.equal(saved.rows.length,1);assert.equal(saved.rows[0].hours,8);assert.equal(saved.rows[0].employeeId,roster[0]._id);assert.equal(saved.finalized,false);
+ assert.equal(saved.rows.length,1);assert.equal(saved.rows[0].hours,8);assert.equal(saved.rows[0].employeeId,roster[0]._id);assert.equal(saved.finalized,true);
  assert.equal(events[0].action,'employee.create');assert.equal(events[1].action,'report.import');
 });
