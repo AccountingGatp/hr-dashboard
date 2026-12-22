@@ -1,15 +1,15 @@
 const Employee=require('../models/Employee');
 const Report=require('../models/Report');
 const Setting=require('../models/Setting');
-const {employeeLookup,dayPolicy,evaluateRow,isEmail,dateKey,validDate}=require('./policy');
+const {employeeLookup,dayPolicy,evaluateRow,isEmail,dateKey,validDate,trackerRefreshRequired}=require('./policy');
 const round=(n,d=2)=>Math.round(n*10**d)/10**d;
 const avg=vals=>vals.length?round(vals.reduce((s,x)=>s+x,0)/vals.length):null;
 function summarize(rows) {
   const count=fn=>rows.filter(fn).length;
-  const valid=rows.filter(r=>!r.missing&&!r.absent&&!r.dataIssues.length&&!r.exception);
+  const valid=rows.filter(r=>!r.missing&&!r.absent&&!r.dataIssues.length&&!r.refreshRequired&&!r.exception);
   return {members:count(r=>!r.missing&&!r.absent),absent:count(r=>r.absent),active:count(r=>r.employeeStatus==='active'),
     expected:count(r=>!r.exception),flagged:count(r=>r.flagged),lowActivity:count(r=>r.lowActivity),lowHours:count(r=>r.lowHours),
-    missingData:count(r=>!r.exception&&(r.missing||r.dataIssues.length>0)),leave:count(r=>r.policy?.leaveFraction>0),
+    missingData:count(r=>!r.exception&&!r.absent&&(r.missing||r.refreshRequired||r.dataIssues.length>0)),leave:count(r=>r.policy?.leaveFraction>0),
     sendable:count(r=>r.sendable),excluded:count(r=>r.suppressed),partlyExcluded:count(r=>!r.suppressed&&(r.skippedActivity||r.skippedHours)),
     missingEmail:count(r=>r.missingEmail),alreadySent:count(r=>r.mailSent),
     activityDue:count(r=>r.pendingActivity),activityPending:count(r=>r.pendingActivity),activitySent:count(r=>r.activityMailSent),
@@ -45,7 +45,7 @@ async function buildDashboard(date) {
   const thresholds={activityThreshold:settings.activityThreshold,hoursThreshold:settings.hoursThreshold,ccEmails:settings.ccEmails||'',
     emailsEnabled:settings.emailsEnabled!==false,activityEmailsEnabled:settings.activityEmailsEnabled!==false,hoursEmailsEnabled:settings.hoursEmailsEnabled!==false};
   return {report:report?{reportDate:report.reportDate,sourceFile:report.sourceFile,source:report.source||'file',uploadedAt:report.uploadedAt,updatedAt:report.updatedAt,trackerFetchedAt:report.trackerFetchedAt||null,
-      id:String(report._id),archivedAt:report.archivedAt||null,finalized:report.finalized!==false}:null,
+      trackerRefreshRequired:trackerRefreshRequired(report,selectedDate),id:String(report._id),archivedAt:report.archivedAt||null,finalized:report.finalized!==false}:null,
     trashed,selectedDate,availableDates:dates.map(d=>d.reportDate),thresholds,templates:settings.templates?.toObject?settings.templates.toObject():settings.templates,
     rows,summary:summarize(rows),roster:{active:employees.filter(e=>(e.status||'active')==='active').length,inactive:employees.filter(e=>e.status==='inactive').length,pending:employees.filter(e=>e.status==='pending').length}};
 }
@@ -56,7 +56,7 @@ async function rangeData({from,to,includeArchived=false,onlyArchived=false,limit
   const days=reports.map(rep=>{
     const rows=reportRows(rep,employees,settings,rep.reportDate,true).filter(r=>!r.missing||employees.some(e=>String(e._id)===r.employeeId&&e.joiningDate&&e.joiningDate<=rep.reportDate));
     return {reportDate:rep.reportDate,sourceFile:rep.sourceFile,source:rep.source||'file',uploadedAt:rep.uploadedAt,updatedAt:rep.updatedAt,trackerFetchedAt:rep.trackerFetchedAt||null,archivedAt:rep.archivedAt||null,
-      finalized:rep.finalized!==false,rows,summary:summarize(rows)};
+      trackerRefreshRequired:trackerRefreshRequired(rep,rep.reportDate),finalized:rep.finalized!==false,rows,summary:summarize(rows)};
   });
   return {days,thresholds:{activityThreshold:settings.activityThreshold,hoursThreshold:settings.hoursThreshold}};
 }

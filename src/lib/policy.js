@@ -36,6 +36,15 @@ function dayPolicy(emp,settings,date) {
     exception, leaveFraction:leave?.fraction||0,
     department:emp?.department||'',manager:emp?.manager||'',teamLead:emp?.teamLead||'', employeeStatus:status};
 }
+// A saved tracker snapshot is not a final day's record if it was fetched
+// before midnight IST. Passing midnight cannot turn provisional totals into
+// confirmed totals: the HR operator must fetch and explicitly replace them.
+function trackerRefreshRequired(report={},date,today=dateKey()) {
+  if(report?.source!=='gatp_tracker'||!validDate(date)||date>=today||report.archivedAt)return false;
+  const fetched=report.trackerFetchedAt||report.uploadedAt;
+  const at=fetched?new Date(fetched):null;
+  return !at||Number.isNaN(+at)||dateKey(at)<=date;
+}
 function evaluateRow(raw,emp,settings,date,report={},today=dateKey()) {
   const current=dayPolicy(emp,settings,date);
   const stored=raw.policy;
@@ -51,7 +60,8 @@ function evaluateRow(raw,emp,settings,date,report={},today=dateKey()) {
   const absent=noTime&&!policy.exception;
   if(!missing&&!validMeasure(raw.hours,24))issues.push('Invalid working hours');
   if(!missing&&!noTime&&!validMeasure(raw.activity,100))issues.push('Missing or invalid activity');
-  const blockedData=missing||noTime||issues.length>0;
+  const refreshRequired=trackerRefreshRequired(report,date,today);
+  const blockedData=missing||noTime||issues.length>0||refreshRequired;
   const lowActivity=!policy.exception&&!blockedData&&raw.activity<policy.activityThreshold;
   const lowHours=!policy.exception&&!blockedData&&raw.hours<policy.hoursThreshold;
   const flagged=Boolean(lowActivity||lowHours);
@@ -63,6 +73,7 @@ function evaluateRow(raw,emp,settings,date,report={},today=dateKey()) {
   else if(report?.finalized===false||!validDate(date))hold='Report not saved';
   else if(date>=today)hold='Workday still in progress';
   else if(current.exception)hold=current.exception;
+  else if(refreshRequired)hold='Saved before the workday ended — fetch latest tracker data';
   else if(blockedData)hold=missing?'Missing tracking data':'Data requires review';
   else if(settings.emailsEnabled===false)hold='All emails paused';
   else if(emp.exclude)hold='Employee emails disabled';
@@ -84,6 +95,10 @@ function evaluateRow(raw,emp,settings,date,report={},today=dateKey()) {
     if(claim)return 'Verification required';
     if(sent)return 'Sent';
     if(raw.skips?.[kind])return 'Skipped';
+    if(!noTime&&!policy.exception&&!current.exception&&!missing){
+      if(refreshRequired)return 'Refresh required';
+      if(issues.length)return 'Review data';
+    }
     if(!low)return 'Not required';
     if(off)return 'Paused';
     if(!goodEmail)return 'Missing email';
@@ -94,7 +109,7 @@ function evaluateRow(raw,emp,settings,date,report={},today=dateKey()) {
     known:!!emp,email,policy,legacyPolicy:!raw.policy,employeeStatus:emp?(emp.status||'active'):'unmatched',
     department:policy.department||'',manager:policy.manager||'',teamLead:policy.teamLead||'',
     exclude:!!emp?.exclude,excludeActivity:!!emp?.excludeActivity,excludeHours:!!emp?.excludeHours,
-    missing,absent,dataIssues:[...new Set(issues)],hold,exception:policy.exception,
+    missing,absent,refreshRequired,dataIssues:[...new Set(issues)],hold,exception:policy.exception,
     lowActivity:!!lowActivity,lowHours:!!lowHours,flagged,flagReason:lowActivity&&lowHours?'both':lowActivity?'activity':lowHours?'hours':null,
     suppressed:flagged&&!needsActivityMail&&!needsHoursMail,skippedActivity:lowActivity&&activityOff,skippedHours:lowHours&&hoursOff,
     reason:needsActivityMail&&needsHoursMail?'both':needsActivityMail?'activity':needsHoursMail?'hours':null,
@@ -107,4 +122,4 @@ function evaluateRow(raw,emp,settings,date,report={},today=dateKey()) {
     mailSent:activityMailSent||hoursMailSent||!!raw.mailSent,
     activityThreshold:policy.activityThreshold,hoursThreshold:policy.hoursThreshold};
 }
-module.exports={key,dateKey,validDate,isEmail,validMeasure,employeeLookup,dayPolicy,evaluateRow};
+module.exports={key,dateKey,validDate,isEmail,validMeasure,employeeLookup,dayPolicy,evaluateRow,trackerRefreshRequired};

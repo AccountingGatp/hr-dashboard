@@ -133,3 +133,28 @@ test('absence is not low hours or low activity; no reminder can be approved, inc
  const s=summarize([r,working]);assert.equal(s.absent,1);assert.equal(s.members,1);assert.equal(s.avgHours,4);assert.equal(s.avgActivity,0);assert.equal(s.missingData,0);
  const saved=reportRows({source:'gatp_tracker',rows:[absent]},[base],settings,date);assert.equal(saved[0].absent,true);assert.equal(saved[0].sendable,false);
 });
+
+test('historical tracker snapshots must be fetched after the workday; blocked rows stay visible for review',()=>{
+  const savedEarly={source:'gatp_tracker',finalized:true,trackerFetchedAt:'2026-12-15T18:00:00Z'};
+  const stale=evaluate(base,settings,raw,savedEarly);
+  assert.equal(stale.refreshRequired,true);
+  assert.equal(stale.flagged,false);
+  assert.equal(stale.pendingActivity,false);
+  assert.equal(stale.pendingHours,false);
+  assert.equal(stale.activityState,'Refresh required');
+  assert.match(stale.hold,/fetch latest tracker data/);
+  const oldOpen=evaluate(base,settings,{...raw,dataIssues:['Open tracker session — refresh after it stops']},savedEarly);
+  assert.equal(oldOpen.sendable,false);
+  assert.equal(oldOpen.activityState,'Refresh required');
+  const refreshed={...savedEarly,trackerFetchedAt:'2026-12-15T18:30:00Z'};
+  const good=evaluate(base,settings,raw,refreshed);
+  assert.equal(good.refreshRequired,false);assert.equal(good.pendingActivity,true);assert.equal(good.pendingHours,true);
+  const issue=evaluate(base,settings,{...raw,dataIssues:['Incomplete activity measurement']},refreshed);
+  assert.equal(issue.sendable,false);assert.equal(issue.activityState,'Review data');assert.equal(issue.hoursState,'Review data');
+  const sent=evaluate(base,settings,{...raw,activityMailSent:true},savedEarly);
+  assert.equal(sent.activityState,'Sent');assert.equal(sent.pendingActivity,false);
+  const absent=evaluate(base,settings,{hours:0,activity:null,absent:true},savedEarly);
+  assert.equal(absent.absent,true);assert.equal(absent.activityState,'Not required');assert.equal(absent.sendable,false);
+  const {summarize}=require('../src/lib/evaluate');assert.equal(summarize([stale]).avgHours,null);assert.equal(summarize([good]).avgHours,6);
+  assert.equal(evaluate(base,settings,raw,{source:'file',uploadedAt:'2026-12-15T10:00:00Z'}).pendingActivity,true);
+});
