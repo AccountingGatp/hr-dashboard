@@ -1,6 +1,6 @@
 {
   "name": "hubstaff-efficiency-mailer",
-  "version": "1.4.6",
+  "version": "1.4.7",
   "private": true,
   "description": "Hubstaff daily efficiency dashboard + HR reminder mailer (Express + MongoDB Atlas + Nodemailer + React)",
   "main": "server.js",

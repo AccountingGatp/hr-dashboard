@@ -13,7 +13,7 @@ test('HTTP smoke test: app assets, protected routes, login, isolated upload and 
   stub('../src/db',{connect:async()=>({connected:true}),dbState:()=>({connected:true})});
   let attempts=0;
   stub('../src/models/LoginAttempt',{init:async()=>{},findOneAndUpdate:async()=>({count:++attempts})});
-  let rows=[], employees=[], report=null, auditEvents=[], revisions=[], mailCalls=[];
+  let rows=[], employees=[], report=null, otherReports=[], auditEvents=[], revisions=[], mailCalls=[];
   stub('../src/models/AuditEvent',{init:async()=>{},create:async(e)=>{auditEvents.push({...e,_id:'audit'+auditEvents.length,at:new Date()})},find:()=>({sort:()=>({limit:()=>({lean:async()=>auditEvents})})})});
   stub('../src/models/ReportRevision',{init:async()=>{},updateOne:async(f,u)=>{revisions.push(structuredClone(u.$setOnInsert));return {matchedCount:1}}});
   stub('../src/models/Employee',{
@@ -31,10 +31,12 @@ test('HTTP smoke test: app assets, protected routes, login, isolated upload and 
       if('$exists' in v)return (val!==undefined)===v.$exists;
       if('$ne' in v)return !equal(val,v.$ne);
       if('$in' in v)return v.$in.some(x=>x===null?val==null:equal(val,x));
+      if('$gte' in v||'$lte' in v)return (v.$gte===undefined||val>=v.$gte)&&(v.$lte===undefined||val<=v.$lte);
     }
     return v===null?val==null:equal(val,v);
   });
   const setPath=(o,k,v)=>{const parts=k.split('.');const last=parts.pop();for(const p of parts)o=o[p]??=( {} );o[last]=v};
+  const withRowDefaults=r=>({mailSent:false,activityMailSent:false,hoursMailSent:false,...r});
   const updateReport=async(filter,op)=>{
     if(!report||!matches(report,Object.fromEntries(Object.entries(filter).filter(([k])=>k!=='rows'))))return {matchedCount:0};
     const row=filter.rows?.$elemMatch?report.rows.find(r=>matches(r,filter.rows.$elemMatch)):null;
@@ -42,13 +44,13 @@ test('HTTP smoke test: app assets, protected routes, login, isolated upload and 
     if(filter.rows?.$not&&report.rows.some(r=>r.activityMailClaim||r.hoursMailClaim))return {matchedCount:0};
     for(const [k,v] of Object.entries(op.$set||{}))k.startsWith('rows.$.')?setPath(row,k.slice(7),v):setPath(report,k,v);
     for(const [k,v] of Object.entries(op.$push||{})){const target=k.startsWith('rows.$.')?row:report,field=k.startsWith('rows.$.')?k.slice(7):k;setPath(target,field,[...(get(target,field)||[]),v]);}
-    report.updatedAt=new Date(Date.now()+Math.random()*1000);rows=report.rows;return {matchedCount:1};
+    if(op.$set?.rows)report.rows=report.rows.map(withRowDefaults);report.updatedAt=new Date(Date.now()+Math.random()*1000);rows=report.rows;return {matchedCount:1};
   };
   stub('../src/models/Report',{
-    init:async()=>{},create:async(r)=>{report={...r,_id:'testReport',updatedAt:new Date()};rows=report.rows;return report;},
-    findOne:(filter={})=>({lean:async()=>report&&matches(report,filter)?structuredClone(report):null,sort:()=>({lean:async()=>report&&matches(report,filter)?structuredClone(report):null})}),
+    init:async()=>{},create:async(r)=>{report={...r,rows:r.rows.map(withRowDefaults),_id:'testReport',updatedAt:new Date()};rows=report.rows;return report;},
+    findOne:(filter={})=>{const get=()=>structuredClone([report,...otherReports].filter(Boolean).filter(r=>matches(r,filter)).sort((a,b)=>b.reportDate.localeCompare(a.reportDate))[0]||null);return {lean:async()=>get(),sort:()=>({lean:async()=>get()})}},
     updateOne:updateReport,
-    find:(filter={})=>{const result=()=>report&&(filter.archivedAt===undefined||matches(report,{archivedAt:filter.archivedAt}))?[structuredClone(report)]:[];const query={select:()=>query,sort:()=>query,limit:()=>query,lean:async()=>result()};return query;},
+    find:(filter={})=>{const result=()=>[report,...otherReports].filter(Boolean).filter(r=>matches(r,filter)).sort((a,b)=>b.reportDate.localeCompare(a.reportDate)).map(r=>structuredClone(r));const query={select:()=>query,sort:()=>query,limit:()=>query,lean:async()=>result()};return query;},
   });
   const Setting=require('../src/models/Setting');
   Setting.init=async()=>{};
@@ -138,6 +140,35 @@ test('HTTP smoke test: app assets, protected routes, login, isolated upload and 
     assert.equal(mailCalls.length,1);
     res=await post('/api/report/2026-12-12/restore',{});assert.equal(res.status,200);assert.equal(report.archivedAt,null);
     dashboard=await (await fetch(base+'/api/dashboard?date=2026-12-12',{headers})).json();assert.ok(dashboard.report);assert.equal(dashboard.trashed,null);assert.equal(dashboard.summary.members,3);
+    // Two saved days with different hours, efficiency and email history.
+    const otherDate='2026-12-11',previous=structuredClone(report);
+    previous.reportDate=otherDate;previous._id='previousReport';
+    previous.rows=previous.rows.filter(r=>r.name==='Example Person').map(r=>({...r,hours:6,activity:55,mailSent:false,activityMailSent:false,hoursMailSent:false,activityMailSentAt:null,mailSentAt:null,mailEvents:[]}));
+    otherReports=[previous];
+    const {dailyEmails,emailCounts,filterEmails}=require('../src/lib/emailView');
+    const jan=await (await fetch(base+'/api/hr/range?from=2026-12-12&to=2026-12-12&detailDate=2026-12-12',{headers})).json();
+    assert.deepEqual(jan.days.map(d=>d.reportDate),['2026-12-12']);
+    assert.equal(jan.days[0].rows.length,3);const janRow=jan.days[0].rows.find(r=>r.name==='Example Person');
+    assert.equal(janRow.hours,7.5);assert.equal(janRow.activityState,'Sent');assert.equal(janRow.lowHours,true);
+    const prevDay=await (await fetch(base+'/api/hr/range?from='+otherDate+'&to='+otherDate+'&detailDate='+otherDate,{headers})).json();
+    assert.deepEqual(prevDay.days.map(d=>d.reportDate),[otherDate]);assert.equal(prevDay.days[0].rows.length,1);
+    assert.equal(prevDay.days[0].rows[0].hours,6);assert.equal(prevDay.days[0].rows[0].activity,55);
+    assert.equal(prevDay.days[0].rows[0].activityState,'Not required');assert.equal(prevDay.days[0].rows[0].hoursState,'Ready');
+    const previousDash=await (await fetch(base+'/api/dashboard?date='+otherDate,{headers})).json();
+    assert.equal(previousDash.selectedDate,otherDate);
+    assert.equal(emailCounts(dailyEmails(previousDash,otherDate)).sent,0);
+    assert.deepEqual(filterEmails(dailyEmails(previousDash,otherDate),{filter:'ready'}).map(e=>e.id),['hours:Example Person']);
+    assert.equal(emailCounts(dailyEmails(dashboard,'2026-12-12')).sent,1); // sending efficiency never marks a short-hours reminder sent
+    assert.equal(filterEmails(dailyEmails(dashboard,'2026-12-12'),{filter:'ready'}).some(e=>e.id==='hours:Example Person'),true);
+    assert.deepEqual(dailyEmails(previousDash,'2026-12-12'),[]);
+    const wrongDay=await (await fetch(base+'/api/hr/range?from=2026-12-10&to=2026-12-10&detailDate=2026-12-10',{headers})).json();assert.deepEqual(wrongDay.days,[]);
+    const previousExcel=await fetch(base+'/api/hr/export?from='+otherDate+'&to='+otherDate,{headers});assert.equal(previousExcel.status,200);
+    const xlsxPrev=require('xlsx'),wbPrev=xlsxPrev.read(Buffer.from(await previousExcel.arrayBuffer()),{type:'buffer'}),records=xlsxPrev.utils.sheet_to_json(wbPrev.Sheets[wbPrev.SheetNames[0]]);
+    assert.equal(records.length,1);assert.equal(records[0].Date,otherDate);assert.equal(records[0]['Worked hours'],6);
+    const dateApproval=await (await post('/api/mail/preview',{...mailReq,date:otherDate,kind:'hours'})).json();assert.equal(dateApproval.previews.length,1);
+    const mismatch=await (await post('/api/mail/send',{date:mailReq.date,kind:'hours',approvals:[dateApproval.previews[0].approval]})).json();
+    assert.equal(mismatch.skipped.length,1);assert.equal(mailCalls.length,1);
+    otherReports=[];
     // An approved hours reminder becomes invalid as soon as a tracker refresh
     // changes this employee to absent. Absence is visible in both reports/export.
     const hoursReq={date:mailReq.date,kind:'hours',names:['Example Person']};

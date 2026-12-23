@@ -23,8 +23,8 @@ function filterRows(rows,q) {
     &&(!q.status||q.status==='all'||(q.status==='flagged'&&r.flagged)||(q.status==='absent'&&r.absent)||(q.status==='missing'&&(r.missing||r.refreshRequired||r.dataIssues?.length))||(q.status==='exception'&&r.exception)||(q.status==='sent'&&r.mailSent)||(q.status==='pending'&&r.sendable)));
 }
 function compactRow(r) {
-  const {name,displayName,employeeId,department,manager,teamLead,email,hours,activity,activityUnavailable,activityThreshold,hoursThreshold,legacyPolicy,exception,missing,absent,flagged,refreshRequired,dataIssues,activityState,hoursState,mailSent,hold}=r;
-  return {name,displayName,employeeId,department,manager,teamLead,email,hours,activity,activityUnavailable,activityThreshold,hoursThreshold,legacyPolicy,exception,missing,absent,flagged,refreshRequired,dataIssues,activityState,hoursState,mailSent,hold};
+  const {name,displayName,employeeId,department,manager,teamLead,email,hours,activity,activityUnavailable,activityThreshold,hoursThreshold,legacyPolicy,exception,missing,absent,flagged,lowHours,lowActivity,refreshRequired,dataIssues,activityState,hoursState,mailSent,hold}=r;
+  return {name,displayName,employeeId,department,manager,teamLead,email,hours,activity,activityUnavailable,activityThreshold,hoursThreshold,legacyPolicy,exception,missing,absent,flagged,lowHours,lowActivity,refreshRequired,dataIssues,activityState,hoursState,mailSent,hold};
 }
 router.get('/range',async(req,res)=>{
   const data=await rangeData(range(req.query));

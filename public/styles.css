@@ -513,3 +513,24 @@ textarea {
 .hr-home-grid .hr-panel-heading {margin-bottom:16px;}
 .hr-report-metrics {grid-template-columns:repeat(auto-fit,minmax(145px,1fr));}
 @media(max-width:720px){.hr-home-grid {grid-template-columns:1fr;}}
+
+/* Daily reporting and email status: a single selected work date throughout. */
+.hr-report-tabs{flex-wrap:wrap}
+.hr-day-panel .hr-date-control{gap:8px}
+.hr-day-panel .hr-day-shortcuts,.hr-datebar-surface .hr-day-shortcuts{margin-right:6px}
+.hr-daily-metrics{grid-template-columns:repeat(4,minmax(0,1fr))}
+.hr-daily-metrics .hr-metric strong{font-size:27px;line-height:1.2}
+.hr-email-overview .hr-segment{margin-bottom:15px}
+.hr-email-metrics{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:9px}
+.hr-email-metrics .hr-metric{padding:13px;min-height:83px}
+.hr-email-metrics .hr-metric strong{font-size:26px}
+.hr-email-metrics .hr-metric.selected{border-color:#358765;background:#eaf5ee;box-shadow:0 0 0 1px #358765 inset}
+.hr-email-metrics .hr-metric:focus-visible{outline:2px solid #176c57;outline-offset:2px}
+.hr-table-tools{flex-wrap:wrap;gap:8px}
+.hr-table-tools .hr-field{gap:8px}
+.hr-table-tools select{min-width:120px}
+.hr-chip{max-width:100%}
+@media(max-width:1150px){.hr-email-metrics{grid-template-columns:repeat(3,minmax(0,1fr))}.hr-daily-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:560px){.hr-email-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.hr-daily-metrics .hr-metric strong{font-size:23px}.hr-day-panel .hr-day-shortcuts,.hr-datebar-surface .hr-day-shortcuts{width:100%;margin:0 0 3px}.hr-day-panel .hr-date-control select{width:100%}}
+.hr-day-filters{border-top:1px solid var(--hr-border);margin-top:15px;padding-top:15px}
+.hr-day-filters .hr-table-tools{margin-bottom:0}
