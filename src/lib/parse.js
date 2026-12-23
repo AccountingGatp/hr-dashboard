@@ -107,8 +107,9 @@ function findHeader(grid) {
 }
 
 // Hubstaff Daily Report exports use one duration column per calendar date,
-// followed by Total worked and a period-level Activity percentage. Never
-// distribute that percentage or total across individual dates.
+// followed by Total worked and a period-level Activity percentage. Activity
+// belongs to the work date only when the original header has exactly ONE date.
+// Do not distribute a weekly percentage even if other dates have zero hours.
 function findDailyMatrix(grid, value, format, options, date1904) {
   const dateShape=/^(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2}[-/]\d{4})$/;
   for(let r=0;r<Math.min(grid.length,25);r++){
@@ -132,7 +133,10 @@ function findDailyMatrix(grid, value, format, options, date1904) {
     const dates=columns.map(({c,v})=>({c,date:toDateKey(v,order,date1904)}));
     if(dates.some(d=>!d.date))throw new Error('Daily report contains an invalid date column.');
     if(new Set(dates.map(d=>d.date)).size!==dates.length)throw new Error('Daily report contains duplicate date columns.');
-    return {headerRow:r,nameIdx:member,dates};
+    const activityIdx=labels.findIndex(c=>/^(?:(?:average|avg\.?)\s+)?(?:activity|efficiency)(?:\s*(?:%|\(\s*%\s*\)|percent|percentage))?$/i.test(c));
+    const totalIdx=labels.findIndex(c=>/^total worked$/i.test(c));
+    const activityScope=activityIdx===-1?'unavailable':dates.length===1?'daily':'period';
+    return {headerRow:r,nameIdx:member,dates,activityIdx,totalIdx,activityScope};
   }
   return null;
 }
@@ -152,16 +156,29 @@ function parseDailyMatrix(grid,found,value,format,options,sheetName,sheetNames) 
         people.get(key).dataIssues.push('Duplicate member rows — verify report');
         continue;
       }
-      people.set(key,{name,hours,activity:null,activityUnavailable:true,absent:hours===0,
-        timeText:hours===null?'':hoursToText(hours),
-        dataIssues:hours===null?['Missing or invalid working hours']:[],
+      const activityUnavailable=found.activityScope!=='daily';
+      let activity=activityUnavailable?null:toPercent(value(r,found.activityIdx),format(r,found.activityIdx),options.activityUnit);
+      const dataIssues=hours===null?['Missing or invalid working hours']:[];
+      // Where supplied, the total must describe the same single-day duration.
+      // If it contradicts the date column, hold the row rather than assigning
+      // what could be a period-level activity percentage to that date.
+      if(!activityUnavailable&&found.totalIdx!==-1&&hours!==null){
+        const rawTotal=value(r,found.totalIdx);
+        const total=toHours(rawTotal,format(r,found.totalIdx),options.hourUnit);
+        if((total===null&&hours!==0)||(total!==null&&Math.abs(total-hours)>1/3600)){
+          activity=null;dataIssues.push('Total worked does not match the date column');
+        }
+      }
+      if(!activityUnavailable&&activity===null&&hours!==0)dataIssues.push('Missing or invalid activity');
+      people.set(key,{name,hours,activity,activityUnavailable,absent:hours===0&&!dataIssues.length,
+        timeText:hours===null?'':hoursToText(hours),dataIssues,
         blankDuration:raw==null||String(raw).trim()===''});
     }
   }
   const all=[...peopleByDay].map(([reportDate,people])=>({reportDate,rows:[...people.values()]}));
   const days=all.filter(d=>d.rows.length>=minMembers).sort((a,b)=>a.reportDate.localeCompare(b.reportDate));
   if(!days.length)throw new Error('Daily report contains no employee records.');
-  return {sheetName,sheetNames,hasDateColumn:true,format:'daily-matrix',days,skipped:{thinDays:all.length-days.length,thinDayRows:all.filter(d=>d.rows.length<minMembers).reduce((n,d)=>n+d.rows.length,0),duplicatesIgnored,undatedRows:0}};
+  return {sheetName,sheetNames,hasDateColumn:true,format:'daily-matrix',activityScope:found.activityScope,days,skipped:{thinDays:all.length-days.length,thinDayRows:all.filter(d=>d.rows.length<minMembers).reduce((n,d)=>n+d.rows.length,0),duplicatesIgnored,undatedRows:0}};
 }
 
 /**

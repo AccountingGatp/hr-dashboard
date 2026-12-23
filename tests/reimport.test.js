@@ -102,3 +102,20 @@ test('single-date Time & activities upload restores an archived report',async t=
  assert.equal(saved.get(dates[0]).rows[0].hours,7.5);assert.equal(saved.get(dates[0]).rows[0].activity,55);
  assert.equal(revisions.length,1);
 });
+
+test('single-day date-column report restores daily efficiency to an existing hours-only report without deleting reminder history',async t=>{
+ const {saved,store,revisions}=harness(t);
+ const date=dates[1];
+ store(date,'hubstaff_daily',[{...oldRow,hours:8,activity:null,activityUnavailable:true},orphan],false);
+ const single=(activity,total='8:00:00')=>({originalname:'one-day.csv',buffer:Buffer.from('Organization,Time Zone,Member,'+date+',Total worked,Activity\nSample,Asia/Kolkata,Sample Person,8:00:00,'+total+','+activity+'\n')});
+ const p=await preview(single('32%'),{},'admin');
+ assert.equal(p.activityScope,'daily');assert.equal(p.days.length,1);assert.equal(p.days[0].rows[0].activity,32);assert.equal(p.days[0].rows[0].activityUnavailable,false);
+ const commitResult=await commit(single('32%'),{token:p.token},'admin');
+ assert.deepEqual(commitResult.savedDates,[date]);assert.equal(commitResult.results[0].status,'merged');
+ const r=saved.get(date);assert.equal(r.rows[0].activity,32);assert.equal(r.rows[0].activityUnavailable,false);assert.equal(r.rows[0].hoursMailSent,true);
+ assert.deepEqual(r.rows[0].mailEvents,oldRow.mailEvents);assert.equal(r.rows.length,2);assert.equal(revisions.length,1);
+ const corrected=await preview(single('35%'),{},'admin');assert.equal(corrected.days.length,1);assert.equal(corrected.days[0].rows[0].activity,35);
+ const malformed=await preview(single('35%','9:00:00'),{},'admin');assert.equal(malformed.days.length,0);assert.match(malformed.blockedDates[0].reason,/already contains daily activity/);
+ const weekly=await preview(file,{},'admin');assert.equal(weekly.blockedDates[0].date,date);assert.match(weekly.blockedDates[0].reason,/already contains daily activity/);
+ assert.equal(saved.get(date).rows[0].activity,32);
+});

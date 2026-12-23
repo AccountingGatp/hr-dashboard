@@ -32,7 +32,7 @@ function parseInput(file,opts,today=dateKey()) {
     finalized:opts.finalized&&(!matrix||d.reportDate<today),
     rows:d.rows.map(({blankDuration,...r})=>matrix&&d.reportDate===today?{...r,absent:false}:r)}));
   if(!days.length)throw fail('The daily report contains only future-date placeholders. Select a past or current reporting period.');
-  return {days,format:parsed.format||'member-time',futureDates:skippedFuture.map(d=>d.reportDate),sheetName:parsed.sheetName,sheetNames:parsed.sheetNames,skipped:parsed.skipped};
+  return {days,format:parsed.format||'member-time',activityScope:parsed.activityScope||null,futureDates:skippedFuture.map(d=>d.reportDate),sheetName:parsed.sheetName,sheetNames:parsed.sheetNames,skipped:parsed.skipped};
 }
 function normalizeDays(days,employees,settings) {
   const lookup=employeeLookup(employees), unknown=new Map();
@@ -77,7 +77,9 @@ async function prepare(file,opts) {
     // and uncertain delivery attempts remain protected.
     const reason=previous?.rows.some(r=>r.activityMailClaim||r.hoursMailClaim)?'Resolve uncertain or in-progress emails first.':
       !previous?.archivedAt&&previous?.source==='gatp_tracker'?'This date is supplied by GATP Time Tracker. Use Fetch from GATP Tracker to update it.':
-      !previous?.archivedAt&&parsed.format==='daily-matrix'&&previous?.rows.some(r=>validMeasure(r.activity,100)&&!r.absent&&!r.activityUnavailable)?'This date already contains daily activity. Upload a full Time & activities report to update it.':'';
+      !previous?.archivedAt&&parsed.format==='daily-matrix'&&previous?.rows.some(r=>validMeasure(r.activity,100)&&!r.absent&&!r.activityUnavailable)&&
+        (parsed.activityScope!=='daily'||day.rows.some(r=>r.dataIssues?.length||r.hours!==0&&!validMeasure(r.activity,100)))?
+        'This date already contains daily activity. Upload a valid single-day Daily Report or full Time & activities report to update it.':'';
     // A multi-day daily report can include protected dates alongside valid
     // file-import dates. Preserve protected data and make the skip explicit.
     if(reason){
@@ -101,13 +103,13 @@ async function prepare(file,opts) {
       missing:employees.filter(e=>!dayPolicy(e,settings,day.reportDate).exception&&!incoming.has(String(e._id))&&!retained.some(r=>String(lookup.find(r)?._id)===String(e._id))).map(e=>e.name)});
   }
   // Hash business data only; avoid raw Mongoose documents and volatile timestamps.
-  const fingerprint=digest({days:normalized.days,unknown:normalized.unknown,compare:compare.map(({date,version,retained,missing,restoreFromTrash,omittedFromReplacement})=>({date,version,retained,missing,restoreFromTrash,omittedFromReplacement})),blockedDates,futureDates:parsed.futureDates,opts,file:digest(file.buffer),filename:file.originalname});
+  const fingerprint=digest({days:normalized.days,unknown:normalized.unknown,compare:compare.map(({date,version,retained,missing,restoreFromTrash,omittedFromReplacement})=>({date,version,retained,missing,restoreFromTrash,omittedFromReplacement})),blockedDates,activityScope:parsed.activityScope,futureDates:parsed.futureDates,opts,file:digest(file.buffer),filename:file.originalname});
   return {parsed,normalized,compare,fingerprint,settings,blockedDates};
 }
 async function preview(file,body,actor) {
   const opts=options(body),p=await prepare(file,opts);
   return {sheet:p.parsed.sheetName,sheets:p.parsed.sheetNames,days:p.compare,unknown:p.normalized.unknown,duplicates:p.parsed.skipped.duplicatesIgnored,
-    format:p.parsed.format,futureDates:p.parsed.futureDates,blockedDates:p.blockedDates,token:issue('import',{actor,fingerprint:p.fingerprint}),finalized:opts.finalized};
+    format:p.parsed.format,activityScope:p.parsed.activityScope,futureDates:p.parsed.futureDates,blockedDates:p.blockedDates,token:issue('import',{actor,fingerprint:p.fingerprint}),finalized:opts.finalized};
 }
 // Decisions follow the signed preview's unique, ordered list of unknown names.
 function reviewDecisions(raw,unknown) {

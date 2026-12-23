@@ -163,7 +163,7 @@ test('Hubstaff Daily Report splits date columns, detects MDY, ignores weekly tot
   const csv='Organization,Time Zone,Member,12/15/2026,12/16/2026,12/17/2026,12/18/2026,12/19/2026,Total worked,Activity,Spent total,Currency\nSample,Asia/Kolkata,Test Employee,8:30:00,0:00:00,6:15:00,2:00:00,0:00:00,16:45:00,31%,,\nSample,Asia/Kolkata,Second Person,4:00:00,8:00:00,1:30:00,0:00:00,,13:30:00,60%,,\n,,Total,12:30:00,8:00:00,7:45:00,2:00:00,0:00:00,30:15:00,40%,,\n';
   const f={buffer:Buffer.from(csv),originalname:'daily-report.csv'};
   const result=parseInput(f,options({dateOrder:'DMY'}),today);
-  assert.equal(result.format,'daily-matrix');
+  assert.equal(result.format,'daily-matrix');assert.equal(result.activityScope,'period');
   assert.deepEqual(result.days.map(d=>d.reportDate),['2026-12-15','2026-12-16','2026-12-17','2026-12-18']);
   assert.deepEqual(result.futureDates,['2026-12-19']);
   assert.equal(result.days[0].rows.length,2);
@@ -188,7 +188,24 @@ test('Date-column Excel daily report preserves numeric date and duration cells',
   ws.B1.z='mm/dd/yyyy'; ws.B2.z='[h]:mm:ss';ws.D2.z='0%';
   const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,'Daily');
   const data=parseDays(XLSX.write(wb,{type:'buffer',bookType:'xlsx'}));
-  assert.equal(data.format,'daily-matrix');assert.equal(data.days[0].rows[0].hours,7.5);assert.equal(data.days[0].rows[0].activity,null);
+  assert.equal(data.format,'daily-matrix');assert.equal(data.days[0].rows[0].hours,7.5);assert.equal(data.activityScope,'daily');assert.equal(data.days[0].rows[0].activity,40);assert.equal(data.days[0].rows[0].activityUnavailable,false);
+});
+test('Single-date quoted Hubstaff CSV imports daily activity, validates total, and preserves zero measurements',()=>{
+  const header='"Organization","Time Zone","Member","2026-12-17","Total worked","Activity","Spent total","Currency"';
+  const content=[header,'"Sample","Asia/Kolkata","Test Employee","8:30:00","8:30:00","31%","",""','"Sample","Asia/Kolkata","No Activity","9:00:00","9:00:00","0%","",""','"Sample","Asia/Kolkata","Absent Person","0:00:00","0:00:00","","",""','"Sample","Asia/Kolkata","Mismatch","6:00:00","9:00:00","50%","",""','"Sample","Asia/Kolkata","Bad Value","7:00:00","7:00:00","105%","",""','"","","","30:30:00","30:30:00","37%","",""'].join('\n');
+  const result=parseInput({buffer:Buffer.from(content),originalname:'daily.csv'},options({}),today);
+  assert.equal(result.activityScope,'daily');assert.equal(result.days.length,1);assert.equal(result.days[0].reportDate,'2026-12-17');
+  const [valid,zero,absent,mismatch,invalid]=result.days[0].rows;
+  assert.equal(result.days[0].rows.length,5);
+  assert.equal(valid.activity,31);assert.equal(valid.hours,8.5);assert.equal(valid.activityUnavailable,false);assert.deepEqual(valid.dataIssues,[]);
+  assert.equal(zero.activity,0);assert.equal(zero.absent,false);assert.ok(!zero.dataIssues.length);
+  assert.equal(absent.absent,true);assert.equal(absent.activity,null);assert.deepEqual(absent.dataIssues,[]);
+  assert.equal(mismatch.activity,null);assert.match(mismatch.dataIssues.join(' '),/Total worked/);
+  assert.equal(invalid.activity,null);assert.match(invalid.dataIssues.join(' '),/Missing or invalid activity/);
+  const multi=parseInput({buffer:Buffer.from('Organization,Time Zone,Member,2026-12-17,2026-12-19,Total worked,Activity\nSample,Asia/Kolkata,Test Employee,8:30:00,0:00:00,8:30:00,31%\n'),originalname:'weekly.csv'},options({}),today);
+  assert.equal(multi.days.length,1);assert.equal(multi.activityScope,'period');assert.equal(multi.days[0].rows[0].activity,null);
+  const noActivity=parseDays(Buffer.from('Member,2026-12-17,Total worked\nTest Employee,8:30:00,8:30:00'));
+  assert.equal(noActivity.activityScope,'unavailable');assert.equal(noActivity.days[0].rows[0].activityUnavailable,true);
 });
 test('Hours-only data accurately reviews hours without inferring activity or messaging absences and drafts',()=>{
   const row={...raw,activity:null,activityUnavailable:true,absent:false};

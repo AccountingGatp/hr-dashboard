@@ -211,6 +211,18 @@ test('HTTP smoke test: app assets, protected routes, login, isolated upload and 
     res=await post('/api/mail/preview',{date:lastDate,kind:'activity',names:['Example Person']});assert.equal((await res.json()).previews.length,0);
     res=await post('/api/mail/preview',{date:lastDate,kind:'hours',names:['Example Person']});assert.equal((await res.json()).previews.length,1);
     assert.equal(mailCalls.length,1);
+    // A one-day export with the same date-column layout must enrich the
+    // already saved hours-only record and enable a valid efficiency preview.
+    report.rows[0].hoursMailSent=true;
+    const single=new FormData();single.append('file',new Blob(['"Organization","Time Zone","Member","'+lastDate+'","Total worked","Activity"\n"Sample","Asia/Kolkata","Example Person","6:30:00","6:30:00","32%"\n']),'single.csv');
+    const oneDay=await (await fetch(base+'/api/upload/preview',{method:'POST',headers,body:single})).json();assert.equal(oneDay.activityScope,'daily');assert.equal(oneDay.days[0].rows[0].activity,32);assert.equal(oneDay.days[0].rows[0].activityUnavailable,false);
+    single.append('token',oneDay.token);single.append('employeeDecisions','[]');
+    const oneDayCommit=await (await fetch(base+'/api/upload',{method:'POST',headers,body:single})).json();assert.deepEqual(oneDayCommit.savedDates,[lastDate]);assert.equal(report.rows[0].hoursMailSent,true);
+    const enriched=await (await fetch(base+'/api/hr/range?from='+lastDate+'&to='+lastDate+'&detailDate='+lastDate,{headers})).json();
+    assert.equal(enriched.days[0].rows[0].activity,32);assert.equal(enriched.days[0].rows[0].activityState,'Ready');assert.equal(enriched.days[0].rows[0].hoursState,'Sent');
+    res=await post('/api/mail/preview',{date:lastDate,kind:'activity',names:['Example Person']});assert.equal((await res.json()).previews.length,1);
+    res=await post('/api/mail/preview',{date:lastDate,kind:'hours',names:['Example Person']});assert.equal((await res.json()).previews.length,0);
+    assert.equal(mailCalls.length,1);
     const tooBig=new FormData();tooBig.append('file',new Blob([Buffer.alloc(4*1024*1024+1)]),'large.csv');
     assert.equal((await fetch(base+'/api/upload',{method:'POST',headers,body:tooBig})).status,413);
     res=await fetch(base+'/api/auth/logout',{method:'POST',headers});assert.equal(res.status,200);assert.match(res.headers.get('set-cookie'),/Max-Age=0/);
