@@ -88,8 +88,8 @@ router.post('/report/:date/restore',async(req,res)=>{
 });
 router.patch('/report/:date/finalize',async(req,res)=>{
   if(!validDate(req.params.date)||typeof req.body.finalized!=='boolean')return res.status(400).json({error:'Invalid report status.'});
-  const result=await Report.updateOne({reportDate:req.params.date,rows:noClaims,archivedAt:null},{$set:{finalized:req.body.finalized}});
-  if(!result.matchedCount)return res.status(409).json({error:'Report is unavailable or email delivery requires verification.'});
+  const result=await Report.updateOne({reportDate:req.params.date,rows:noClaims,archivedAt:null,...(req.body.finalized?{source:{$ne:'hubstaff_daily'}}:{})},{$set:{finalized:req.body.finalized}});
+  if(!result.matchedCount)return res.status(409).json({error:'Report is unavailable, requires delivery verification, or needs a completed Daily Report re-upload.'});
   await audit(req.user,'report.finalize',req.params.date,{finalized:req.body.finalized});res.json({ok:true});
 });
 function settingsView(s) {

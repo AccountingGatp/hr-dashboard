@@ -98,7 +98,7 @@ function buildEmail({
   const values = {
     name: display,
     firstName: firstNameOf(name),
-    activity: activity,
+    activity: activity ?? 'Not available',
     time: timeText,
     hours: hours === undefined || hours === null ? '' : Math.round(Number(hours) * 100) / 100,
     activityStandard: activityThreshold,

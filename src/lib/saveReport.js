@@ -24,7 +24,7 @@ async function saveReport(reportDate,sourceFile,newRows,options={}) {
   const rows=newRows.map(r=>{
     const old=oldById.get(rowKey(r))||oldByName.get(key(r.name));
     if(old)matched.add(old);
-    const row={name:r.name,sourceName:r.sourceName||r.name,timeText:r.timeText,hours:r.hours,activity:r.activity,absent:r.absent===true,employeeId:r.employeeId||old?.employeeId||'',dataIssues:r.dataIssues||[],policy:old?.policy||r.policy};
+    const row={name:r.name,sourceName:r.sourceName||r.name,timeText:r.timeText,hours:r.hours,activity:r.activity,activityUnavailable:r.activityUnavailable===true,absent:r.absent===true,employeeId:r.employeeId||old?.employeeId||'',dataIssues:r.dataIssues||[],policy:old?.policy||r.policy};
     if(old)for(const k of ['mailSent','mailSentAt','mailError','activityMailSent','activityMailSentAt','activityMailError','hoursMailSent','hoursMailSentAt','hoursMailError','mailEvents','followups','skips'])if(old[k]!==undefined)row[k]=old[k];
     if(old?.mailSent&&old.activityMailSent===undefined)row.activityMailSent=true;
     if(old?.mailSent&&old.hoursMailSent===undefined)row.hoursMailSent=true;

@@ -158,3 +158,48 @@ test('historical tracker snapshots must be fetched after the workday; blocked ro
   const {summarize}=require('../src/lib/evaluate');assert.equal(summarize([stale]).avgHours,null);assert.equal(summarize([good]).avgHours,6);
   assert.equal(evaluate(base,settings,raw,{source:'file',uploadedAt:'2026-12-15T10:00:00Z'}).pendingActivity,true);
 });
+
+test('Hubstaff Daily Report splits date columns, detects MDY, ignores weekly total and aggregate activity',()=>{
+  const csv='Organization,Time Zone,Member,12/15/2026,12/16/2026,12/17/2026,12/18/2026,12/19/2026,Total worked,Activity,Spent total,Currency\nSample,Asia/Kolkata,Test Employee,8:30:00,0:00:00,6:15:00,2:00:00,0:00:00,16:45:00,31%,,\nSample,Asia/Kolkata,Second Person,4:00:00,8:00:00,1:30:00,0:00:00,,13:30:00,60%,,\n,,Total,12:30:00,8:00:00,7:45:00,2:00:00,0:00:00,30:15:00,40%,,\n';
+  const f={buffer:Buffer.from(csv),originalname:'daily-report.csv'};
+  const result=parseInput(f,options({dateOrder:'DMY'}),today);
+  assert.equal(result.format,'daily-matrix');
+  assert.deepEqual(result.days.map(d=>d.reportDate),['2026-12-15','2026-12-16','2026-12-17','2026-12-18']);
+  assert.deepEqual(result.futureDates,['2026-12-19']);
+  assert.equal(result.days[0].rows.length,2);
+  assert.equal(result.days[0].rows[0].hours,8.5);
+  assert.equal(result.days[1].rows[0].absent,true);
+  assert.equal(result.days[2].rows[0].hours,6.25);
+  assert.equal(result.days[3].finalized,false);
+  assert.equal(result.days[3].rows[1].absent,false);
+  assert.equal(result.days[0].finalized,true);
+  assert.ok(result.days.flatMap(d=>d.rows).every(r=>r.activity===null&&r.activityUnavailable===true));
+  assert.throws(()=>parseInput({...f,buffer:Buffer.from(csv.replace('2:00:00,0:00:00,16:45:00','2:00:00,1:00:00,16:45:00'))},options({}),today),/future dates with recorded or invalid time/);
+  assert.throws(()=>parseInput({...f,buffer:Buffer.from(csv.replace('12/19/2026','12/18/2026'))},options({}),today),/duplicate date columns/);
+  assert.throws(()=>parseInput({...f,buffer:Buffer.from(csv.replace('12/19/2026','31/12/2026'))},options({}),today),/inconsistent date formats/);
+  assert.throws(()=>parseInput({...f,buffer:Buffer.from('Organization,Time Zone,Member,12/19/2026,Total worked,Activity\nSample,Asia/Kolkata,Test Employee,0,0,0%\n')},options({}),today),/only future-date placeholders/);
+  const normalized=normalizeDays(result.days,[base],settings);
+  assert.equal(normalized.days[0].rows[0].activityUnavailable,true);
+  assert.deepEqual(normalized.days[0].rows[0].dataIssues,[]);
+  assert.equal(normalized.days[3].finalized,false);
+});
+test('Date-column Excel daily report preserves numeric date and duration cells',()=>{
+  const ws=XLSX.utils.aoa_to_sheet([['Member',46371, 'Total worked','Activity'],['Test Employee',.3125,7.5,.4]]);
+  ws.B1.z='mm/dd/yyyy'; ws.B2.z='[h]:mm:ss';ws.D2.z='0%';
+  const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,'Daily');
+  const data=parseDays(XLSX.write(wb,{type:'buffer',bookType:'xlsx'}));
+  assert.equal(data.format,'daily-matrix');assert.equal(data.days[0].rows[0].hours,7.5);assert.equal(data.days[0].rows[0].activity,null);
+});
+test('Hours-only data accurately reviews hours without inferring activity or messaging absences and drafts',()=>{
+  const row={...raw,activity:null,activityUnavailable:true,absent:false};
+  const r=evaluate(base,settings,row,{source:'hubstaff_daily',finalized:true});
+  assert.equal(r.pendingHours,true);assert.equal(r.pendingActivity,false);assert.equal(r.lowActivity,false);assert.equal(r.activityState,'Activity unavailable');
+  const {summarize}=require('../src/lib/evaluate');
+  assert.equal(summarize([r]).avgActivity,null);assert.equal(summarize([r]).totalHours,6);
+  assert.equal(summarize([r,evaluate()]).avgActivity,30);
+  assert.equal(evaluate(base,settings,row,{finalized:false}).sendable,false);
+  assert.equal(evaluate(base,settings,{...row,hours:0,absent:true}).sendable,false);
+  assert.equal(evaluate(base,settings,{...row,hours:null}).sendable,false);
+  assert.equal(evaluate(base,settings,{...row,activityUnavailable:false}).sendable,false);
+  assert.equal(evaluate(base,settings,{...row,dataIssues:['Duplicate member rows']}).sendable,false);
+});

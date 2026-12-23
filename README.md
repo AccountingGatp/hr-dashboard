@@ -98,3 +98,7 @@ HR Dashboard and tracker remain separate applications and databases. Open **Fetc
 ### Delete and restore HR reports
 
 Delete in Reports & history → Manage Data → Active data moves only the saved HR copy to Trash. The dashboard excludes it, active report totals and exports exclude it, and reminders are blocked. Reports & history → Manage Data → Trash restores the saved copy. Alternatively, fetch fresh tracker data for that date and explicitly Overwrite data. This reactivates the date with the latest tracker snapshot and preserves previous versions and reminders. No operations write to the GATP Time Tracker database. File uploads for trashed dates require restoration first.
+
+### Hubstaff Daily Report (date columns)
+
+Upload the Daily Report export with Member, dated duration columns, Total worked and Activity. Each dated column is imported as its own day; the period total and activity percentage are not treated as daily measurements. Zero-time future placeholders are skipped; future recorded time is rejected. Explicit zero time on completed dates is absent (no reminder). Today is provisional until you upload the completed report. Activity is unavailable for these hours-only rows, so only eligible short-hours reminders may be reviewed. Existing tracker reports, reports in Trash, unresolved email claims, and reports with measured daily activity are protected. The preview lists these skipped dates. Use Time & activities for full daily activity.

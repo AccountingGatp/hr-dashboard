@@ -15,7 +15,7 @@ function summarize(rows) {
     activityDue:count(r=>r.pendingActivity),activityPending:count(r=>r.pendingActivity),activitySent:count(r=>r.activityMailSent),
     hoursDue:count(r=>r.pendingHours),hoursPending:count(r=>r.pendingHours),hoursSent:count(r=>r.hoursMailSent),
     verificationRequired:count(r=>r.activityState==='Verification required'||r.hoursState==='Verification required'),
-    avgActivity:avg(valid.map(r=>r.activity)),avgHours:avg(valid.map(r=>r.hours)),totalHours:round(valid.reduce((sum,r)=>sum+r.hours,0))};
+    avgActivity:avg(valid.map(r=>r.activity).filter(Number.isFinite)),avgHours:avg(valid.map(r=>r.hours).filter(Number.isFinite)),totalHours:round(valid.reduce((sum,r)=>sum+r.hours,0))};
 }
 function reportRows(report,employees,settings,date,includeMissing=true) {
   const lookup=employeeLookup(employees);

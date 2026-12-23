@@ -79,7 +79,7 @@ function round(n, d) {
 /* ------------------------------------------------------------------ */
 
 const NAME_HINTS = /(grouped by member|^member$|^name$|employee|team member|user)/i;
-const TIME_HINTS = /(^time$|total time|hours|duration)/i;
+const TIME_HINTS = /(^time$|total time|^total worked$|hours|duration)/i;
 const ACTIVITY_HINTS = /(activity|efficiency)/i;
 const DATE_HINTS = /(^date$|work date|day)/i;
 const PROJECT_HINTS = /(^project$|^task$|client)/i;
@@ -104,6 +104,64 @@ function findHeader(grid) {
     }
   }
   return null;
+}
+
+// Hubstaff Daily Report exports use one duration column per calendar date,
+// followed by Total worked and a period-level Activity percentage. Never
+// distribute that percentage or total across individual dates.
+function findDailyMatrix(grid, value, format, options, date1904) {
+  const dateShape=/^(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2}[-/]\d{4})$/;
+  for(let r=0;r<Math.min(grid.length,25);r++){
+    const row=grid[r]||[];
+    const labels=row.map(c=>String(c??'').trim());
+    const member=labels.findIndex(c=>NAME_HINTS.test(c));
+    if(member===-1||labels.some(c=>/^date$|^work date$|^day$/i.test(c)))continue;
+    const columns=row.map((_,c)=>({c,v:value(r,c),z:format(r,c)})).filter(({v,z})=>
+      typeof v==='string'&&dateShape.test(v.trim())||typeof v==='number'&&/[dy]/i.test(z)&&XLSX.SSF.is_date(z));
+    if(!columns.length)continue;
+    let mdy=false,dmy=false;
+    for(const {v} of columns){
+      const m=typeof v==='string'&&v.trim().match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
+      if(m){if(+m[1]>12)dmy=true;if(+m[2]>12)mdy=true;}
+    }
+    if(mdy&&dmy)throw new Error('Daily report has inconsistent date formats. Use a single date format.');
+    // Actual Hubstaff Daily Report has these exact headings and uses US date
+    // order, including fully ambiguous weeks such as 01/02 through 01/08.
+    const hubstaff=labels.some(c=>/^organization$/i.test(c))&&labels.some(c=>/^time zone$/i.test(c))&&labels.some(c=>/^total worked$/i.test(c));
+    const order=mdy?'MDY':dmy?'DMY':hubstaff?'MDY':options.dateOrder||'DMY';
+    const dates=columns.map(({c,v})=>({c,date:toDateKey(v,order,date1904)}));
+    if(dates.some(d=>!d.date))throw new Error('Daily report contains an invalid date column.');
+    if(new Set(dates.map(d=>d.date)).size!==dates.length)throw new Error('Daily report contains duplicate date columns.');
+    return {headerRow:r,nameIdx:member,dates};
+  }
+  return null;
+}
+function parseDailyMatrix(grid,found,value,format,options,sheetName,sheetNames) {
+  const minMembers=Math.max(Number(options.minMembersPerDay)||1,1);
+  const peopleByDay=new Map(found.dates.map(({date})=>[date,new Map()]));
+  let duplicatesIgnored=0;
+  for(let r=found.headerRow+1;r<grid.length;r++){
+    const name=String(grid[r]?.[found.nameIdx]??'').trim();
+    if(!name||SKIP_NAMES.test(name))continue;
+    const key=name.replace(/\s+/g,' ').toLowerCase();
+    for(const {c,date} of found.dates){
+      const raw=value(r,c),hours=toHours(raw,format(r,c),options.hourUnit);
+      const people=peopleByDay.get(date);
+      if(people.has(key)){
+        duplicatesIgnored++;
+        people.get(key).dataIssues.push('Duplicate member rows — verify report');
+        continue;
+      }
+      people.set(key,{name,hours,activity:null,activityUnavailable:true,absent:hours===0,
+        timeText:hours===null?'':hoursToText(hours),
+        dataIssues:hours===null?['Missing or invalid working hours']:[],
+        blankDuration:raw==null||String(raw).trim()===''});
+    }
+  }
+  const all=[...peopleByDay].map(([reportDate,people])=>({reportDate,rows:[...people.values()]}));
+  const days=all.filter(d=>d.rows.length>=minMembers).sort((a,b)=>a.reportDate.localeCompare(b.reportDate));
+  if(!days.length)throw new Error('Daily report contains no employee records.');
+  return {sheetName,sheetNames,hasDateColumn:true,format:'daily-matrix',days,skipped:{thinDays:all.length-days.length,thinDayRows:all.filter(d=>d.rows.length<minMembers).reduce((n,d)=>n+d.rows.length,0),duplicatesIgnored,undatedRows:0}};
 }
 
 /**
@@ -141,6 +199,8 @@ function parseDays(filePath, options = {}) {
     const cell=(r,c)=>sheet[XLSX.utils.encode_cell({r:r+origin.r,c:c+origin.c})];
     const format=(r,c)=>cell(r,c)?.z||'';
     const value=(r,c)=>cell(r,c)?.v??grid[r]?.[c];
+    const matrix=findDailyMatrix(grid,value,format,options,wb.Workbook?.WBProps?.date1904===true);
+    if(matrix)return parseDailyMatrix(grid,matrix,value,format,options,sheetName,wb.SheetNames);
     if (!found) continue;
 
     const { headerRow, nameIdx, timeIdx, activityIdx, dateIdx, projectIdx } = found;
@@ -229,7 +289,7 @@ function parseDays(filePath, options = {}) {
   }
 
   throw new Error(
-    'Could not find a member/time table in this file. Export the Hubstaff "Time & activities" report grouped by member and try again.'
+    'Could not find a supported member/time table or dated daily report. Export Hubstaff "Daily Report" or "Time & activities" grouped by member and try again.'
   );
 }
 

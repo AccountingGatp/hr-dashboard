@@ -56,13 +56,14 @@ function evaluateRow(raw,emp,settings,date,report={},today=dateKey()) {
     leaveFraction:current.leaveFraction}:current;
   const issues=[...(raw.dataIssues||[])];
   const missing=raw.missing===true;
+  const activityUnavailable=raw.activityUnavailable===true&&raw.activity===null;
   const noTime=raw.absent===true&&raw.hours===0&&!issues.length;
   const absent=noTime&&!policy.exception;
   if(!missing&&!validMeasure(raw.hours,24))issues.push('Invalid working hours');
-  if(!missing&&!noTime&&!validMeasure(raw.activity,100))issues.push('Missing or invalid activity');
+  if(!missing&&!noTime&&!activityUnavailable&&!validMeasure(raw.activity,100))issues.push('Missing or invalid activity');
   const refreshRequired=trackerRefreshRequired(report,date,today);
   const blockedData=missing||noTime||issues.length>0||refreshRequired;
-  const lowActivity=!policy.exception&&!blockedData&&raw.activity<policy.activityThreshold;
+  const lowActivity=!policy.exception&&!blockedData&&!activityUnavailable&&raw.activity<policy.activityThreshold;
   const lowHours=!policy.exception&&!blockedData&&raw.hours<policy.hoursThreshold;
   const flagged=Boolean(lowActivity||lowHours);
   let hold='';
@@ -99,6 +100,7 @@ function evaluateRow(raw,emp,settings,date,report={},today=dateKey()) {
       if(refreshRequired)return 'Refresh required';
       if(issues.length)return 'Review data';
     }
+    if(kind==='activity'&&activityUnavailable&&!noTime&&!policy.exception)return 'Activity unavailable';
     if(!low)return 'Not required';
     if(off)return 'Paused';
     if(!goodEmail)return 'Missing email';
@@ -109,7 +111,7 @@ function evaluateRow(raw,emp,settings,date,report={},today=dateKey()) {
     known:!!emp,email,policy,legacyPolicy:!raw.policy,employeeStatus:emp?(emp.status||'active'):'unmatched',
     department:policy.department||'',manager:policy.manager||'',teamLead:policy.teamLead||'',
     exclude:!!emp?.exclude,excludeActivity:!!emp?.excludeActivity,excludeHours:!!emp?.excludeHours,
-    missing,absent,refreshRequired,dataIssues:[...new Set(issues)],hold,exception:policy.exception,
+    missing,absent,activityUnavailable,refreshRequired,dataIssues:[...new Set(issues)],hold,exception:policy.exception,
     lowActivity:!!lowActivity,lowHours:!!lowHours,flagged,flagReason:lowActivity&&lowHours?'both':lowActivity?'activity':lowHours?'hours':null,
     suppressed:flagged&&!needsActivityMail&&!needsHoursMail,skippedActivity:lowActivity&&activityOff,skippedHours:lowHours&&hoursOff,
     reason:needsActivityMail&&needsHoursMail?'both':needsActivityMail?'activity':needsHoursMail?'hours':null,

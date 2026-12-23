@@ -16,15 +16,23 @@ function options(body) {
   if(opts.reportDate&&!validDate(opts.reportDate))throw fail('Select a valid report date.');
   return opts;
 }
-function parseInput(file,opts) {
+function parseInput(file,opts,today=dateKey()) {
   let parsed;
   try{parsed=parseDays(file.buffer,opts);}catch(err){throw fail('Invalid report: '+err.message);}
   if(parsed.skipped.undatedRows)throw fail('The file contains '+parsed.skipped.undatedRows+' rows with missing or invalid dates. Correct the dates or choose the correct date format.');
   if(!parsed.hasDateColumn&&!opts.reportDate)throw fail('This file has no date column. Select the actual report date before previewing.');
-  const days=parsed.days.map(d=>({reportDate:d.reportDate||opts.reportDate,rows:d.rows}));
-  if(days.some(d=>!validDate(d.reportDate)||d.reportDate>dateKey()))throw fail('The file contains an invalid or future reporting date.');
-  if(days.length>90||days.reduce((n,d)=>n+d.rows.length,0)>10000)throw fail('Split this upload into at most 90 dates / 10,000 employee rows.');
-  return {days,sheetName:parsed.sheetName,sheetNames:parsed.sheetNames,skipped:parsed.skipped};
+  const matrix=parsed.format==='daily-matrix';
+  const all=parsed.days.map(d=>({reportDate:d.reportDate||opts.reportDate,rows:d.rows}));
+  if(all.some(d=>!validDate(d.reportDate)))throw fail('The file contains an invalid reporting date.');
+  if(all.length>90||all.reduce((n,d)=>n+d.rows.length,0)>10000)throw fail('Split this upload into at most 90 dates / 10,000 employee rows.');
+  const skippedFuture=all.filter(d=>d.reportDate>today);
+  if(skippedFuture.some(d=>!matrix||d.rows.some(r=>r.hours!==0&&!r.blankDuration||r.dataIssues?.some(issue=>issue!=='Missing or invalid working hours'))))
+    throw fail('The file contains future dates with recorded or invalid time. Correct the file before uploading.');
+  const days=all.filter(d=>d.reportDate<=today).map(d=>({...d,
+    finalized:opts.finalized&&(!matrix||d.reportDate<today),
+    rows:d.rows.map(({blankDuration,...r})=>matrix&&d.reportDate===today?{...r,absent:false}:r)}));
+  if(!days.length)throw fail('The daily report contains only future-date placeholders. Select a past or current reporting period.');
+  return {days,format:parsed.format||'member-time',futureDates:skippedFuture.map(d=>d.reportDate),sheetName:parsed.sheetName,sheetNames:parsed.sheetNames,skipped:parsed.skipped};
 }
 function normalizeDays(days,employees,settings) {
   const lookup=employeeLookup(employees), unknown=new Map();
@@ -45,41 +53,56 @@ function normalizeDays(days,employees,settings) {
         continue;
       }
       const absent=r.absent===true&&r.hours===0&&!(r.dataIssues||[]).length;
+      const activityUnavailable=r.activityUnavailable===true&&r.activity===null;
       const row={name:emp?.name||r.name,sourceName:r.name,employeeId:id,hours:validMeasure(r.hours,24)?r.hours:null,
-        activity:validMeasure(r.activity,100)?r.activity:null,absent,timeText:r.timeText||'',
-        dataIssues:[...new Set([...(r.dataIssues||[]),...(!validMeasure(r.hours,24)?['Invalid hours']:[]),...(!absent&&!validMeasure(r.activity,100)?['Invalid activity']:[])])],
+        activity:validMeasure(r.activity,100)?r.activity:null,activityUnavailable,absent,timeText:r.timeText||'',
+        dataIssues:[...new Set([...(r.dataIssues||[]),...(!validMeasure(r.hours,24)?['Invalid hours']:[]),...(!absent&&!activityUnavailable&&!validMeasure(r.activity,100)?['Invalid activity']:[])])],
         policy:dayPolicy(emp,settings,day.reportDate)};
       seen.set(k,row);out.push(row);
     }
-    return {reportDate:day.reportDate,rows:out};
+    return {reportDate:day.reportDate,rows:out,...(day.finalized!==undefined?{finalized:day.finalized}:{})};
   });
   return {days:normalized,unknown:[...unknown.values()]};
 }
 async function prepare(file,opts) {
   const parsed=parseInput(file,opts);
   const [employees,settings]=await Promise.all([Employee.find().sort({name:1}).lean(),Setting.load()]);
-  const normalized=normalizeDays(parsed.days,employees,settings);
+  const previousByDate=new Map();
+  const blockedDates=[];
+  for(const day of parsed.days){
+    const previous=await Report.findOne({reportDate:day.reportDate}).lean();
+    previousByDate.set(day.reportDate,previous);
+    const reason=previous?.source==='gatp_tracker'?'This date is supplied by GATP Time Tracker. Use Fetch from GATP Tracker to update it.':
+      previous?.archivedAt?'This date is in Trash. Restore it before uploading a corrected file.':
+      previous?.rows.some(r=>r.activityMailClaim||r.hoursMailClaim)?'Resolve uncertain or in-progress emails first.':
+      parsed.format==='daily-matrix'&&previous?.rows.some(r=>validMeasure(r.activity,100)&&!r.absent&&!r.activityUnavailable)?'This date already contains daily activity. Upload a full Time & activities report to update it.':'';
+    // A multi-day daily report can include protected dates alongside valid
+    // file-import dates. Preserve protected data and make the skip explicit.
+    if(reason){
+      if(parsed.format!=='daily-matrix')throw fail(reason,409);
+      blockedDates.push({date:day.reportDate,reason});
+    }
+  }
+  const blocked=new Set(blockedDates.map(d=>d.date));
+  const normalized=normalizeDays(parsed.days.filter(d=>!blocked.has(d.reportDate)),employees,settings);
   const lookup=employeeLookup(employees);
   const compare=[];
   for(const day of normalized.days){
-    const previous=await Report.findOne({reportDate:day.reportDate}).lean();
+    const previous=previousByDate.get(day.reportDate);
     const incoming=new Set(day.rows.map(r=>r.employeeId||key(r.name)));
     const retained=(previous?.rows||[]).filter(r=>!incoming.has(r.employeeId||String(lookup.find(r)?._id||key(r.name))));
-    if(previous?.source==='gatp_tracker')throw fail('This date is supplied by GATP Time Tracker. Use Fetch from GATP Tracker to update it.',409);
-    if(previous?.archivedAt)throw fail('This date is in Trash. Restore it before uploading a corrected file, or fetch a fresh tracker report.',409);
-    if(previous?.rows.some(r=>r.activityMailClaim||r.hoursMailClaim))throw fail('Resolve uncertain or in-progress emails for '+day.reportDate+' first.',409);
-    compare.push({date:day.reportDate,version:version(previous),existing:previous?.rows.length||0,incoming:day.rows.length,retained:retained.map(r=>r.name),invalid:day.rows.filter(r=>r.dataIssues.length).length,
-      rows:day.rows.map(r=>({name:r.name,hours:r.hours,activity:r.activity,dataIssues:r.dataIssues,exception:r.policy.exception})),
+    compare.push({date:day.reportDate,finalized:day.finalized,version:version(previous),existing:previous?.rows.length||0,incoming:day.rows.length,retained:retained.map(r=>r.name),invalid:day.rows.filter(r=>r.dataIssues.length).length,
+      rows:day.rows.map(r=>({name:r.name,hours:r.hours,activity:r.activity,activityUnavailable:r.activityUnavailable,absent:r.absent,dataIssues:r.dataIssues,exception:r.policy.exception})),
       missing:employees.filter(e=>!dayPolicy(e,settings,day.reportDate).exception&&!incoming.has(String(e._id))&&!retained.some(r=>String(lookup.find(r)?._id)===String(e._id))).map(e=>e.name)});
   }
   // Hash business data only; avoid raw Mongoose documents and volatile timestamps.
-  const fingerprint=digest({days:normalized.days,unknown:normalized.unknown,compare:compare.map(({date,version,retained,missing})=>({date,version,retained,missing})),opts,file:digest(file.buffer),filename:file.originalname});
-  return {parsed,normalized,compare,fingerprint,settings};
+  const fingerprint=digest({days:normalized.days,unknown:normalized.unknown,compare:compare.map(({date,version,retained,missing})=>({date,version,retained,missing})),blockedDates,futureDates:parsed.futureDates,opts,file:digest(file.buffer),filename:file.originalname});
+  return {parsed,normalized,compare,fingerprint,settings,blockedDates};
 }
 async function preview(file,body,actor) {
   const opts=options(body),p=await prepare(file,opts);
   return {sheet:p.parsed.sheetName,sheets:p.parsed.sheetNames,days:p.compare,unknown:p.normalized.unknown,duplicates:p.parsed.skipped.duplicatesIgnored,
-    token:issue('import',{actor,fingerprint:p.fingerprint}),finalized:opts.finalized};
+    format:p.parsed.format,futureDates:p.parsed.futureDates,blockedDates:p.blockedDates,token:issue('import',{actor,fingerprint:p.fingerprint}),finalized:opts.finalized};
 }
 // Decisions follow the signed preview's unique, ordered list of unknown names.
 function reviewDecisions(raw,unknown) {
@@ -96,6 +119,7 @@ async function commit(file,body,actor) {
   const p=await prepare(file,opts);
   if(p.fingerprint!==approval.fingerprint)throw fail('File, employee mapping, settings or report changed. Preview again.',409);
   // Reject absent, incomplete or tampered decisions before mutating the roster or reports.
+  if(!p.normalized.days.length)throw fail('No dates are available to import. Existing reports were left unchanged.',409);
   const decisions=reviewDecisions(body.employeeDecisions,p.normalized.unknown);
   const newMembers=[],ignoredMembers=[];
   for(const [i,name] of p.normalized.unknown.entries()){
@@ -115,11 +139,11 @@ async function commit(file,body,actor) {
       return {...r,employeeId:String(emp?._id||''),policy:dayPolicy(emp,p.settings,day.reportDate)};
     });
     try {
-      const replaced=await saveReport(day.reportDate,file.originalname,rows,{merge:true,protectHistory:true,expectedVersion:p.compare.find(d=>d.date===day.reportDate).version,actor,finalized:opts.finalized,resolveEmployee:r=>lookup.find(r)?._id?.toString()});
+      const replaced=await saveReport(day.reportDate,file.originalname,rows,{merge:true,protectHistory:true,expectedVersion:p.compare.find(d=>d.date===day.reportDate).version,actor,finalized:day.finalized,source:p.parsed.format==='daily-matrix'?'hubstaff_daily':'file',resolveEmployee:r=>lookup.find(r)?._id?.toString()});
       results.push({date:day.reportDate,status:replaced?'merged':'saved'});
-      await audit(actor,'report.import',day.reportDate,{filename:file.originalname,rows:rows.length,replaced,finalized:opts.finalized});
+      await audit(actor,'report.import',day.reportDate,{filename:file.originalname,rows:rows.length,replaced,finalized:day.finalized});
     }catch(err){results.push({date:day.reportDate,status:'not saved',error:err.status?err.message:'Could not save this date. Existing records were retained.'});}
   }
-  return {results,newMembers,ignoredMembers,savedDates:results.filter(r=>r.status!=='not saved').map(r=>r.date)};
+  return {results,newMembers,ignoredMembers,blockedDates:p.blockedDates,futureDates:p.parsed.futureDates,savedDates:results.filter(r=>r.status!=='not saved').map(r=>r.date)};
 }
 module.exports={preview,commit,normalizeDays,parseInput,options,reviewDecisions};

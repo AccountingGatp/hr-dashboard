@@ -161,6 +161,25 @@ test('HTTP smoke test: app assets, protected routes, login, isolated upload and 
     const auditData=await res.json();assert.ok(auditData.events.some(e=>e.action==='employee.import'&&e.details.ignored.includes('Ignored Person')));
     assert.equal(employees.some(e=>e.name==='Ignored Person'),false);
     assert.ok(auditEvents.some(e=>e.action==='reminder.followup'));
+    // Date-column Daily Report: don't overwrite tracker or richer file data,
+    // preserve weekly activity as unavailable and save only the eligible date.
+    const lastDate='2026-12-11',futureDate=new Date(Date.now()+86400000*5).toISOString().slice(0,10);
+    const daily=new FormData();daily.append('file',new Blob(['Organization,Time Zone,Member,'+lastDate+',2026-12-12,'+futureDate+',Total worked,Activity\nSample,Asia/Kolkata,Example Person,6:30:00,1:00:00,0:00:00,7:30:00,32%\n']),'daily.csv');
+    report.source='gatp_tracker';
+    const protectedReport=structuredClone(report);
+    res=await fetch(base+'/api/upload/preview',{method:'POST',headers,body:daily});assert.equal(res.status,200);
+    let dailyPreview=await res.json();assert.deepEqual(dailyPreview.futureDates,[futureDate]);assert.equal(dailyPreview.days.length,1);assert.equal(dailyPreview.days[0].date,lastDate);assert.equal(dailyPreview.blockedDates[0].date,'2026-12-12');assert.match(dailyPreview.blockedDates[0].reason,/GATP Time Tracker/);assert.deepEqual(report,protectedReport);
+    report.source='file';
+    res=await fetch(base+'/api/upload/preview',{method:'POST',headers,body:daily});assert.equal(res.status,200);dailyPreview=await res.json();assert.match(dailyPreview.blockedDates[0].reason,/already contains daily activity/);
+    assert.equal(dailyPreview.days[0].rows[0].activityUnavailable,true);assert.equal(dailyPreview.days[0].rows[0].hours,6.5);
+    daily.append('token',dailyPreview.token);
+    daily.append('employeeDecisions','[]');
+    res=await fetch(base+'/api/upload',{method:'POST',headers,body:daily});assert.equal(res.status,200);
+    const dailySave=await res.json();assert.deepEqual(dailySave.savedDates,[lastDate]);assert.equal(dailySave.blockedDates.length,1);assert.equal(report.source,'hubstaff_daily');assert.equal(report.rows[0].activity,null);assert.equal(report.rows[0].activityUnavailable,true);assert.equal(report.rows[0].hours,6.5);
+    employees[0].exclude=false;
+    res=await post('/api/mail/preview',{date:lastDate,kind:'activity',names:['Example Person']});assert.equal((await res.json()).previews.length,0);
+    res=await post('/api/mail/preview',{date:lastDate,kind:'hours',names:['Example Person']});assert.equal((await res.json()).previews.length,1);
+    assert.equal(mailCalls.length,1);
     const tooBig=new FormData();tooBig.append('file',new Blob([Buffer.alloc(4*1024*1024+1)]),'large.csv');
     assert.equal((await fetch(base+'/api/upload',{method:'POST',headers,body:tooBig})).status,413);
     res=await fetch(base+'/api/auth/logout',{method:'POST',headers});assert.equal(res.status,200);assert.match(res.headers.get('set-cookie'),/Max-Age=0/);
