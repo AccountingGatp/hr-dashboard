@@ -72,10 +72,12 @@ async function prepare(file,opts) {
   for(const day of parsed.days){
     const previous=await Report.findOne({reportDate:day.reportDate}).lean();
     previousByDate.set(day.reportDate,previous);
-    const reason=previous?.source==='gatp_tracker'?'This date is supplied by GATP Time Tracker. Use Fetch from GATP Tracker to update it.':
-      previous?.archivedAt?'This date is in Trash. Restore it before uploading a corrected file.':
-      previous?.rows.some(r=>r.activityMailClaim||r.hoursMailClaim)?'Resolve uncertain or in-progress emails first.':
-      parsed.format==='daily-matrix'&&previous?.rows.some(r=>validMeasure(r.activity,100)&&!r.absent&&!r.activityUnavailable)?'This date already contains daily activity. Upload a full Time & activities report to update it.':'';
+    // An explicit move to Trash allows a reviewed replacement, even if
+    // the archived source was the tracker or a richer upload. Active reports
+    // and uncertain delivery attempts remain protected.
+    const reason=previous?.rows.some(r=>r.activityMailClaim||r.hoursMailClaim)?'Resolve uncertain or in-progress emails first.':
+      !previous?.archivedAt&&previous?.source==='gatp_tracker'?'This date is supplied by GATP Time Tracker. Use Fetch from GATP Tracker to update it.':
+      !previous?.archivedAt&&parsed.format==='daily-matrix'&&previous?.rows.some(r=>validMeasure(r.activity,100)&&!r.absent&&!r.activityUnavailable)?'This date already contains daily activity. Upload a full Time & activities report to update it.':'';
     // A multi-day daily report can include protected dates alongside valid
     // file-import dates. Preserve protected data and make the skip explicit.
     if(reason){
@@ -90,13 +92,16 @@ async function prepare(file,opts) {
   for(const day of normalized.days){
     const previous=previousByDate.get(day.reportDate);
     const incoming=new Set(day.rows.map(r=>r.employeeId||key(r.name)));
-    const retained=(previous?.rows||[]).filter(r=>!incoming.has(r.employeeId||String(lookup.find(r)?._id||key(r.name))));
-    compare.push({date:day.reportDate,finalized:day.finalized,version:version(previous),existing:previous?.rows.length||0,incoming:day.rows.length,retained:retained.map(r=>r.name),invalid:day.rows.filter(r=>r.dataIssues.length).length,
+    const restoreFromTrash=!!previous?.archivedAt;
+    const incomingNames=new Set(day.rows.map(r=>key(r.name)));
+    const omitted=(previous?.rows||[]).filter(r=>!incoming.has(r.employeeId||String(lookup.find(r)?._id||key(r.name)))&&(!restoreFromTrash||!incomingNames.has(key(r.name))));
+    const retained=restoreFromTrash?[]:omitted;
+    compare.push({date:day.reportDate,finalized:day.finalized,version:version(previous),restoreFromTrash,omittedFromReplacement:restoreFromTrash?omitted.map(r=>r.name):[],existing:previous?.rows.length||0,incoming:day.rows.length,retained:retained.map(r=>r.name),invalid:day.rows.filter(r=>r.dataIssues.length).length,
       rows:day.rows.map(r=>({name:r.name,hours:r.hours,activity:r.activity,activityUnavailable:r.activityUnavailable,absent:r.absent,dataIssues:r.dataIssues,exception:r.policy.exception})),
       missing:employees.filter(e=>!dayPolicy(e,settings,day.reportDate).exception&&!incoming.has(String(e._id))&&!retained.some(r=>String(lookup.find(r)?._id)===String(e._id))).map(e=>e.name)});
   }
   // Hash business data only; avoid raw Mongoose documents and volatile timestamps.
-  const fingerprint=digest({days:normalized.days,unknown:normalized.unknown,compare:compare.map(({date,version,retained,missing})=>({date,version,retained,missing})),blockedDates,futureDates:parsed.futureDates,opts,file:digest(file.buffer),filename:file.originalname});
+  const fingerprint=digest({days:normalized.days,unknown:normalized.unknown,compare:compare.map(({date,version,retained,missing,restoreFromTrash,omittedFromReplacement})=>({date,version,retained,missing,restoreFromTrash,omittedFromReplacement})),blockedDates,futureDates:parsed.futureDates,opts,file:digest(file.buffer),filename:file.originalname});
   return {parsed,normalized,compare,fingerprint,settings,blockedDates};
 }
 async function preview(file,body,actor) {
@@ -139,9 +144,11 @@ async function commit(file,body,actor) {
       return {...r,employeeId:String(emp?._id||''),policy:dayPolicy(emp,p.settings,day.reportDate)};
     });
     try {
-      const replaced=await saveReport(day.reportDate,file.originalname,rows,{merge:true,protectHistory:true,expectedVersion:p.compare.find(d=>d.date===day.reportDate).version,actor,finalized:day.finalized,source:p.parsed.format==='daily-matrix'?'hubstaff_daily':'file',resolveEmployee:r=>lookup.find(r)?._id?.toString()});
-      results.push({date:day.reportDate,status:replaced?'merged':'saved'});
-      await audit(actor,'report.import',day.reportDate,{filename:file.originalname,rows:rows.length,replaced,finalized:day.finalized});
+      const reviewed=p.compare.find(d=>d.date===day.reportDate);
+      const restoredFromTrash=reviewed.restoreFromTrash;
+      const replaced=await saveReport(day.reportDate,file.originalname,rows,{merge:!restoredFromTrash,restoreArchived:restoredFromTrash,protectHistory:true,expectedVersion:reviewed.version,actor,finalized:day.finalized,source:p.parsed.format==='daily-matrix'?'hubstaff_daily':'file',resolveEmployee:r=>lookup.find(r)?._id?.toString()});
+      results.push({date:day.reportDate,status:restoredFromTrash?'restored':replaced?'merged':'saved'});
+      await audit(actor,'report.import',day.reportDate,{filename:file.originalname,rows:rows.length,replaced,restoredFromTrash,finalized:day.finalized});
     }catch(err){results.push({date:day.reportDate,status:'not saved',error:err.status?err.message:'Could not save this date. Existing records were retained.'});}
   }
   return {results,newMembers,ignoredMembers,blockedDates:p.blockedDates,futureDates:p.parsed.futureDates,savedDates:results.filter(r=>r.status!=='not saved').map(r=>r.date)};
